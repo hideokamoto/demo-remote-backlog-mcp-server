@@ -28,10 +28,39 @@ describe("buildAuthRequiredErrorResponse", () => {
 	});
 
 	it("does not require any headers to be present", async () => {
-		const response = buildAuthRequiredErrorResponse({ headers: {}, status: 401 });
+		const response = buildAuthRequiredErrorResponse({ status: 401 });
 		const body = (await response.json()) as { error: string; error_description: string };
 		expect(response.status).toBe(401);
 		expect(body.error_description.length).toBeGreaterThan(0);
+	});
+
+	it("forces Content-Type to application/json even if the original headers set a different, differently-cased value", async () => {
+		// Regression test for a review finding: naive `{ "Content-Type": ...,
+		// ...headers }` spreading is case-sensitive, so a lowercase
+		// `content-type` from the caller would survive as a second, distinct
+		// header alongside our `Content-Type`, and depending on which one a
+		// given client reads, it could see the wrong content type for this
+		// JSON body.
+		const response = buildAuthRequiredErrorResponse({
+			headers: { "content-type": "text/plain" },
+			status: 401,
+		});
+
+		expect(response.headers.get("Content-Type")).toBe("application/json");
+		expect([...response.headers.entries()].filter(([key]) => key.toLowerCase() === "content-type")).toHaveLength(1);
+	});
+
+	it("drops a stale Content-Length from the original headers instead of mismatching the new JSON body", () => {
+		// Regression test for a review finding: the original error's
+		// Content-Length (measured against a different, shorter/longer body)
+		// must not survive onto this response, or clients relying on it would
+		// truncate the body or hang waiting for bytes that never arrive.
+		const response = buildAuthRequiredErrorResponse({
+			headers: { "Content-Length": "3" },
+			status: 401,
+		});
+
+		expect(response.headers.has("Content-Length")).toBe(false);
 	});
 });
 
@@ -99,6 +128,12 @@ describe("handleOAuthError", () => {
 		});
 
 		expect(result).toBeUndefined();
+	});
+
+	it("does not throw when headers is omitted", () => {
+		const result = handleOAuthError({ code: "invalid_token", description: "Access token expired", status: 401 });
+
+		expect(result).toBeInstanceOf(Response);
 	});
 
 	it("always logs via console.warn regardless of error code (Observability needs this)", () => {

@@ -29,17 +29,29 @@ const AUTH_REQUIRED_MESSAGE =
 
 export interface AuthRequiredResponseOptions {
 	status: number;
-	headers: Record<string, string>;
+	headers?: Record<string, string>;
 }
 
 /**
  * Builds a replacement response for `invalid_token` errors with a
  * human-readable `error_description`, preserving the original status and
- * headers (notably `WWW-Authenticate`, which drives client re-auth).
+ * headers (notably `WWW-Authenticate`, which drives client re-auth) — except
+ * `Content-Length`, which is dropped, and `Content-Type`, which is forced to
+ * `application/json`. Both via the `Headers` class so this is
+ * case-insensitive (plain object spreading isn't: `content-type` and
+ * `Content-Type` would coexist as distinct keys). This response always ships
+ * its own JSON body, so keeping the caller's versions would either mislabel
+ * the content type or leave a stale length that doesn't match the new body,
+ * causing clients to truncate or hang. None of `OAuthProvider`'s current
+ * `invalid_token` call sites pass either header, but nothing guarantees that
+ * stays true.
  */
 export function buildAuthRequiredErrorResponse({ status, headers }: AuthRequiredResponseOptions): Response {
+	const responseHeaders = new Headers(headers);
+	responseHeaders.delete("Content-Length");
+	responseHeaders.set("Content-Type", "application/json");
 	return new Response(JSON.stringify({ error: "invalid_token", error_description: AUTH_REQUIRED_MESSAGE }), {
-		headers: { "Content-Type": "application/json", ...headers },
+		headers: responseHeaders,
 		status,
 	});
 }
@@ -49,7 +61,7 @@ export interface OAuthErrorInfo {
 	status: number;
 	code: string;
 	description: string;
-	headers: Record<string, string>;
+	headers?: Record<string, string>;
 }
 
 /**
