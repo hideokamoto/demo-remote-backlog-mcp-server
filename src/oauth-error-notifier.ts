@@ -114,3 +114,50 @@ export function buildAuthRequiredErrorResponse({ status, headers }: AuthRequired
 		status,
 	});
 }
+
+// Matches `OAuthProvider`'s `onError` option shape (see the contract note at
+// the top of this file): called synchronously, return value used as-is.
+export interface OAuthErrorInfo {
+	status: number;
+	code: string;
+	description: string;
+	headers: Record<string, string>;
+}
+
+// Only the one method `onError` actually needs — kept minimal (rather than
+// importing Cloudflare's `ExecutionContext` type) so this module, and its
+// tests, have no dependency on the Workers runtime.
+export interface WaitUntilCtx {
+	waitUntil(promise: Promise<unknown>): void;
+}
+
+/**
+ * Builds the `onError` callback passed to `OAuthProvider`. Extracted into a
+ * plain function (independent of `MyMCP`/`agents/mcp`, which pull in
+ * `cloudflare:workers` and can't be imported outside a Workers runtime) so
+ * the actual 401-handling behavior — what a client trying an expired token
+ * gets back, and that Slack gets notified — is directly unit-testable.
+ */
+export function createOAuthErrorHandler(
+	env: OAuthErrorNotifyEnv,
+	ctx: WaitUntilCtx,
+	options: { workerName: string },
+) {
+	return ({ status, code, description, headers }: OAuthErrorInfo): Response | void => {
+		// Preserve the library's default behavior (Observability needs this for
+		// post-incident log inspection) regardless of error code.
+		console.warn(`OAuth error response: ${status} ${code} - ${description}`);
+		if (code !== "invalid_token") {
+			return;
+		}
+		// Both channels, not either/or: page a human via Slack (async,
+		// backgrounded via waitUntil since onError itself must stay
+		// synchronous), AND make the MCP client's own error response say
+		// "authentication required" in plain language, since the agent UI
+		// (Claude etc.) is what the user is actually looking at.
+		ctx.waitUntil(
+			notifyOAuthTokenError(env, { code, description, status, workerName: options.workerName }),
+		);
+		return buildAuthRequiredErrorResponse({ headers, status });
+	};
+}

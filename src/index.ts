@@ -8,7 +8,7 @@ import { createIssueResourceTemplate, createProjectResourceTemplate } from "./re
 import { executeTool, tools } from "./tools";
 import { clearUserPref, getUserPrefs, setUserPref } from "./user-prefs";
 import { ALLOWED_PREF_KEYS, type PrefKey, type Props, refreshUpstreamAuthToken } from "./utils";
-import { buildAuthRequiredErrorResponse, notifyOAuthTokenError } from "./oauth-error-notifier";
+import { createOAuthErrorHandler } from "./oauth-error-notifier";
 
 // Refresh the access token this many milliseconds before it actually expires,
 // to avoid races where a token expires mid-request.
@@ -509,31 +509,7 @@ function createOAuthProvider(env: Env, ctx: ExecutionContext) {
 		clientRegistrationEndpoint: "/register",
 		defaultHandler: BacklogHandler as any,
 		tokenEndpoint: "/token",
-		// `onError` is called synchronously by `createErrorResponse` and its
-		// return value is used as-is (never awaited), so it must stay
-		// synchronous itself. The actual Slack notification is async, so it's
-		// scheduled via `ctx.waitUntil` instead of being awaited here.
-		onError: ({ status, code, description, headers }) => {
-			// Preserve the library's default behavior (Observability needs this
-			// for post-incident log inspection) in addition to the Slack push.
-			console.warn(`OAuth error response: ${status} ${code} - ${description}`);
-			if (code !== "invalid_token") {
-				return;
-			}
-			// Both channels, not either/or: page the human via Slack (async,
-			// backgrounded), AND make the MCP client's own error response say
-			// "authentication required" in plain language, since the agent UI
-			// (Claude etc.) is what the user is actually looking at.
-			ctx.waitUntil(
-				notifyOAuthTokenError(env, {
-					code,
-					description,
-					status,
-					workerName: "demo-remote-backlog-mcp-server",
-				}),
-			);
-			return buildAuthRequiredErrorResponse({ headers, status });
-		},
+		onError: createOAuthErrorHandler(env, ctx, { workerName: "demo-remote-backlog-mcp-server" }),
 	});
 }
 
