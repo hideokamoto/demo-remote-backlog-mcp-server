@@ -8,6 +8,7 @@ import { createIssueResourceTemplate, createProjectResourceTemplate } from "./re
 import { executeTool, tools } from "./tools";
 import { clearUserPref, getUserPrefs, setUserPref } from "./user-prefs";
 import { ALLOWED_PREF_KEYS, type PrefKey, type Props, refreshUpstreamAuthToken } from "./utils";
+import { handleOAuthError } from "./oauth-error-response";
 
 // Refresh the access token this many milliseconds before it actually expires,
 // to avoid races where a token expires mid-request.
@@ -503,4 +504,5 @@ export default new OAuthProvider({
 	clientRegistrationEndpoint: "/register",
 	defaultHandler: BacklogHandler as any,
 	tokenEndpoint: "/token",
+	onError: handleOAuthError,
 });
