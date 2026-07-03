@@ -83,3 +83,34 @@ export async function notifyOAuthTokenError(
 		);
 	}
 }
+
+// The library's default `invalid_token` body is terse and English-only
+// ("Missing or invalid access token" / "Access token expired" / ...), which
+// is what the agent UI (Claude etc.) was surfacing as an opaque generic
+// failure instead of something a user could act on. Overriding it here is
+// safe: MCP/OAuth clients key their re-authentication flow off the 401
+// status and the `WWW-Authenticate` header (which we pass through
+// unchanged, including its RFC 9728 `resource_metadata` link) — not off the
+// wording of `error_description` — so rewriting the message doesn't affect
+// that mechanism, only what a human sees.
+const AUTH_REQUIRED_MESSAGE =
+	"認証が必要です。この MCP 接続を一度削除し、再度接続して認証をやり直してください。" +
+	" (Authentication required: this access token is missing, invalid, or expired." +
+	" Please reconnect / re-authenticate this MCP connector.)";
+
+export interface AuthRequiredResponseOptions {
+	status: number;
+	headers: Record<string, string>;
+}
+
+/**
+ * Builds a replacement response for `invalid_token` errors with a
+ * human-readable `error_description`, preserving the original status and
+ * headers (notably `WWW-Authenticate`, which drives client re-auth).
+ */
+export function buildAuthRequiredErrorResponse({ status, headers }: AuthRequiredResponseOptions): Response {
+	return new Response(JSON.stringify({ error: "invalid_token", error_description: AUTH_REQUIRED_MESSAGE }), {
+		headers: { "Content-Type": "application/json", ...headers },
+		status,
+	});
+}

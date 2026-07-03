@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { notifyOAuthTokenError } from "./oauth-error-notifier";
+import { buildAuthRequiredErrorResponse, notifyOAuthTokenError } from "./oauth-error-notifier";
 
 // ---------------------------------------------------------------------------
 // notifyOAuthTokenError
@@ -118,5 +118,39 @@ describe("notifyOAuthTokenError", () => {
 		).resolves.toBeUndefined();
 
 		expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("network down"));
+	});
+});
+
+// ---------------------------------------------------------------------------
+// buildAuthRequiredErrorResponse
+//
+// Replaces the library's terse, English-only invalid_token body with a
+// human-readable "authentication required" message, while preserving the
+// status and headers (notably WWW-Authenticate, which drives MCP client
+// re-auth) so it stays a drop-in replacement for the default response.
+// ---------------------------------------------------------------------------
+describe("buildAuthRequiredErrorResponse", () => {
+	it("returns a human-readable error_description while preserving status and headers", async () => {
+		const response = buildAuthRequiredErrorResponse({
+			headers: {
+				"WWW-Authenticate": 'Bearer error="invalid_token", resource_metadata="https://example.com/.well-known/oauth-protected-resource/mcp"',
+			},
+			status: 401,
+		});
+
+		expect(response.status).toBe(401);
+		expect(response.headers.get("WWW-Authenticate")).toContain("resource_metadata");
+		expect(response.headers.get("Content-Type")).toBe("application/json");
+
+		const body = (await response.json()) as { error: string; error_description: string };
+		expect(body.error).toBe("invalid_token");
+		expect(body.error_description).toContain("認証が必要です");
+	});
+
+	it("does not require any headers to be present", async () => {
+		const response = buildAuthRequiredErrorResponse({ headers: {}, status: 401 });
+		const body = (await response.json()) as { error: string; error_description: string };
+		expect(response.status).toBe(401);
+		expect(body.error_description.length).toBeGreaterThan(0);
 	});
 });
