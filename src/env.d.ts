@@ -13,6 +13,8 @@ interface BacklogSecrets {
 	 * Use a high-entropy value of at least 32 bytes, e.g. `openssl rand -hex 32`.
 	 */
 	COOKIE_ENCRYPTION_KEY: string;
+	/** Optional: Slack Incoming Webhook URL, used to notify on OAuth token errors (e.g. expired tokens). */
+	SLACK_WEBHOOK_URL?: string;
 }
 
 interface Env extends BacklogSecrets {}

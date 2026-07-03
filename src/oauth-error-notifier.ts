@@ -1,0 +1,85 @@
+// Notifies Slack when the OAuth layer rejects a request with an expired or
+// otherwise invalid token.
+//
+// Why this lives here and not in the tool handlers: `@cloudflare/workers-oauth-provider`
+// validates the bearer token in its own wrapper layer, before a request ever
+// reaches `MyMCP`'s tool handlers (see the library README: "All token
+// management is handled automatically... No need to perform any checks of
+// your own"). A 401 from an expired/invalid token never touches our code
+// unless we hook `OAuthProvider`'s `onError` option.
+//
+// `onError`'s contract (dist/oauth-provider.js, `createErrorResponse`):
+//   const customErrorResponse = this.options.onError?.({ code, description, status, headers, internal? });
+//   if (customErrorResponse) return customErrorResponse;
+// The call is synchronous and its return value is used directly as a
+// `Response | void` — it is never awaited. Returning a Promise here would be
+// truthy and get returned as if it were a `Response`, breaking the OAuth
+// error flow. So `onError` itself must stay synchronous; this function is
+// async and must be scheduled via `ctx.waitUntil(...)` from the caller.
+export interface OAuthErrorNotifyEnv {
+	OAUTH_KV: KVNamespace;
+	SLACK_WEBHOOK_URL?: string;
+}
+
+export interface OAuthErrorNotifyOptions {
+	workerName: string;
+	code: string;
+	description: string;
+	status: number;
+}
+
+// Suppress repeat notifications for the same failure mode for this long, so a
+// sustained outage (many requests, all 401ing) doesn't flood Slack. The first
+// occurrence in a window is always sent immediately.
+const NOTIFY_SUPPRESSION_TTL_SECONDS = 300;
+const NOTIFY_SUPPRESSION_KV_KEY = "oauth-error-notify:invalid_token";
+
+/**
+ * Sends a Slack notification for `invalid_token` OAuth errors (expired or
+ * otherwise invalid bearer tokens). No-ops for other error codes, and for
+ * `invalid_token` when SLACK_WEBHOOK_URL isn't configured.
+ */
+export async function notifyOAuthTokenError(
+	env: OAuthErrorNotifyEnv,
+	options: OAuthErrorNotifyOptions,
+): Promise<void> {
+	if (options.code !== "invalid_token") {
+		return;
+	}
+	if (!env.SLACK_WEBHOOK_URL) {
+		console.warn("SLACK_WEBHOOK_URL is not set; skipping OAuth error Slack notification.");
+		return;
+	}
+
+	const alreadyNotified = await env.OAUTH_KV.get(NOTIFY_SUPPRESSION_KV_KEY);
+	if (alreadyNotified) {
+		return;
+	}
+	await env.OAUTH_KV.put(NOTIFY_SUPPRESSION_KV_KEY, "1", {
+		expirationTtl: NOTIFY_SUPPRESSION_TTL_SECONDS,
+	});
+
+	const occurredAt = new Date().toISOString();
+	const text =
+		`:rotating_light: *OAuth token error* on \`${options.workerName}\`\n` +
+		`*Time:* ${occurredAt}\n` +
+		`*Code:* ${options.code} (HTTP ${options.status})\n` +
+		`*Description:* ${options.description}`;
+
+	try {
+		const response = await fetch(env.SLACK_WEBHOOK_URL, {
+			body: JSON.stringify({ text }),
+			headers: { "Content-Type": "application/json" },
+			method: "POST",
+		});
+		if (!response.ok) {
+			console.warn(
+				`Failed to send Slack OAuth error notification: ${response.status} ${await response.text()}`,
+			);
+		}
+	} catch (error) {
+		console.warn(
+			`Failed to send Slack OAuth error notification: ${error instanceof Error ? error.message : String(error)}`,
+		);
+	}
+}
