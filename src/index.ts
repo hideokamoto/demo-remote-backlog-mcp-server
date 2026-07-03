@@ -8,7 +8,7 @@ import { createIssueResourceTemplate, createProjectResourceTemplate } from "./re
 import { executeTool, tools } from "./tools";
 import { clearUserPref, getUserPrefs, setUserPref } from "./user-prefs";
 import { ALLOWED_PREF_KEYS, type PrefKey, type Props, refreshUpstreamAuthToken } from "./utils";
-import { createOAuthErrorHandler } from "./oauth-error-notifier";
+import { handleOAuthError } from "./oauth-error-response";
 
 // Refresh the access token this many milliseconds before it actually expires,
 // to avoid races where a token expires mid-request.
@@ -497,24 +497,12 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 	}
 }
 
-// The OAuth provider is constructed per-request so `onError` (which the
-// library does not pass `env`/`ctx` to) can reach `OAUTH_KV` and
-// `SLACK_WEBHOOK_URL` via this closure, and schedule the Slack notification
-// via `ctx.waitUntil` instead of relying on mutable global state.
-function createOAuthProvider(env: Env, ctx: ExecutionContext) {
-	return new OAuthProvider({
-		apiHandler: MyMCP.serve("/mcp"),
-		apiRoute: "/mcp",
-		authorizeEndpoint: "/authorize",
-		clientRegistrationEndpoint: "/register",
-		defaultHandler: BacklogHandler as any,
-		tokenEndpoint: "/token",
-		onError: createOAuthErrorHandler(env, ctx, { workerName: "demo-remote-backlog-mcp-server" }),
-	});
-}
-
-export default {
-	fetch(request: Request, env: Env, ctx: ExecutionContext) {
-		return createOAuthProvider(env, ctx).fetch(request, env, ctx);
-	},
-};
+export default new OAuthProvider({
+	apiHandler: MyMCP.serve("/mcp"),
+	apiRoute: "/mcp",
+	authorizeEndpoint: "/authorize",
+	clientRegistrationEndpoint: "/register",
+	defaultHandler: BacklogHandler as any,
+	tokenEndpoint: "/token",
+	onError: handleOAuthError,
+});

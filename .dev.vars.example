@@ -2,5 +2,3 @@ BACKLOG_HOST=yourspace.backlog.com
 BACKLOG_CLIENT_ID=<your backlog oauth client id>
 BACKLOG_CLIENT_SECRET=<your backlog oauth client secret>
 COOKIE_ENCRYPTION_KEY=<a random string, e.g. openssl rand -hex 32>
-# Optional: Slack Incoming Webhook URL. When set, notifies Slack the first time a request is rejected with an expired/invalid OAuth token.
-SLACK_WEBHOOK_URL=<optional: your slack incoming webhook url>
