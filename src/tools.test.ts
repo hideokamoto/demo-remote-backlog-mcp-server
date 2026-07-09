@@ -630,4 +630,21 @@ describe("field projection (lean defaults)", () => {
 		const result = await run("get_issue_with_comments", backlog, { issueKey: "DEMO-1", full: true });
 		expect(payload(result)).toEqual({ issue: fullIssue, comments });
 	});
+
+	it("get_issue_with_comments applies an explicit fields list to both the issue and each comment", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
+		(backlog as Record<string, unknown>).getIssueComments = vi
+			.fn()
+			.mockResolvedValue([{ id: 11, content: "hi", created: "x" }]);
+		const result = await run("get_issue_with_comments", backlog, { issueKey: "DEMO-1", fields: ["id"] });
+		expect(payload(result)).toEqual({ issue: { id: 101 }, comments: [{ id: 11 }] });
+	});
+
+	it("an explicit empty fields list is treated as full data, not the lean default", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
+		const result = await run("getIssue", backlog, { issueIdOrKey: "DEMO-1", fields: [] });
+		expect(payload(result)).toEqual(fullIssue);
+	});
 });

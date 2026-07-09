@@ -42,6 +42,15 @@ export const DEFAULT_ENTITY_CACHE_TTL_MS = 60_000;
  * Builds an {@link EntityCache} backed by Durable Object storage. Entries
  * carry a timestamp and are treated as expired (and evicted) on read once
  * `ttlMs` has elapsed.
+ *
+ * Eviction is lazy and per-key: an expired entry is only deleted from storage
+ * the next time its own key is read. An issue is cached under two keys (its
+ * numeric id and its issueKey); if a session only ever reads it back via one
+ * alias, the other alias's entry is never re-read and so is never evicted —
+ * it lingers in storage past its TTL (stale but harmless, since nothing reads
+ * it back without going through the freshness check first). This is an
+ * accepted trade-off for a per-session cache rather than a correctness bug:
+ * the alternative (an active sweep) isn't worth the complexity here.
  */
 export function createDurableObjectEntityCache(
 	storage: DurableObjectStorage,

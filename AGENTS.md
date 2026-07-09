@@ -88,17 +88,32 @@ responses token-efficient. Callers can override this per-call:
 - `fields: string[]` — return only these top-level fields instead of the lean default.
 - `full: true` — return every field (bypasses both the lean default and `fields`).
 
+`get_issue_with_comments` applies `fields`/`full` to both the issue and every
+comment in its response (the same field list against both `LEAN.issue` and
+`LEAN.comment` respectively).
+
 This is implemented in `src/tools.ts`:
-- `LEAN` holds the curated field set per entity type.
+- `LEAN` holds the curated field set per entity type; `leanNote(leanFields)`
+  generates each tool's description text from that same list, so the
+  description can't drift out of sync with the actual fields (as opposed to
+  hand-copying the list into prose).
 - `projectFields(data, fields)` applies a top-level `just-pick` projection
   (arrays are projected element-wise). `just-pick` only selects top-level
-  keys — it does not understand dot paths into nested objects.
-- `shapeResult(data, {fields, full}, leanFields)` resolves priority
-  (`full` > explicit `fields` > `leanFields`) and serialises the result.
+  keys — it does not understand dot paths into nested objects. An explicit
+  `fields: []` is treated as "no projection" (same as omitting `fields`
+  entirely would be for `projectFields`, though not for `shapeResult` — see
+  `resolveFields`), so it returns the full object rather than the lean default.
+- `resolveFields({fields, full}, leanFields)` resolves the priority
+  (`full` > explicit `fields` > `leanFields`); `shapeResult` calls it and
+  serialises the result. Reuse `resolveFields`/`projectFields` directly (as
+  `get_issue_with_comments` does) when a tool needs to shape more than one
+  piece of data into a single response envelope.
 
 Because the cache below always stores the **full** entity, asking for a
 different/larger field set on a later call is a pure re-projection — it does
-not require another Backlog API call.
+not require another Backlog API call. `fields`/`full` only control which
+fields come back, not freshness: a call with `full: true` can still be served
+from a cached entity read less than the cache's TTL ago (see below).
 
 ### Session-scoped entity cache
 
@@ -107,7 +122,18 @@ client (built in `MyMCP.getBacklogClient()` in `index.ts`) so that reads of
 `getIssue`, `getDocument`, `getUsers`, and `getProjectUsers` are served from a
 cache after the first fetch, and writes (`patchIssue`, `postIssue`,
 `postIssueComments`, `addDocument`, `deleteDocument`) write-through or
-invalidate the relevant entry.
+invalidate the relevant entry. `getBacklogClient()` is also what the MCP
+*resource* handlers use (`backlog://issues/{issueKey}`,
+`backlog://documents/{documentId}`), so a resource read and the matching tool
+call (e.g. `getIssue`) share the same cache entry — reading one warms the
+other.
+
+Cached reads carry a 60-second TTL (`DEFAULT_ENTITY_CACHE_TTL_MS`) as a
+backstop against edits made outside this session; within that window, a read
+can return data that's already been changed elsewhere (e.g. edited directly
+in the Backlog web UI a moment earlier). There is no per-call way to force a
+live fetch — `full: true` only affects which fields are returned, not
+whether the read is fresh.
 
 The cache is backed by **Durable Object storage** (`this.ctx.storage`), not
 the Cloudflare Cache API (`caches.default`). The `MyMCP` agent is a
