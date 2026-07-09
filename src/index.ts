@@ -4,6 +4,8 @@ import { McpAgent } from "agents/mcp";
 import { Backlog } from "backlog-js";
 import { z } from "zod";
 import { BacklogHandler } from "./backlog-handler";
+import { wrapBacklogWithCache } from "./caching-backlog-client";
+import { createDurableObjectEntityCache } from "./entity-cache";
 import { createIssueResourceTemplate, createProjectResourceTemplate } from "./resources";
 import { executeTool, tools } from "./tools";
 import { clearUserPref, getUserPrefs, setUserPref } from "./user-prefs";
@@ -73,6 +75,22 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 		return this.props.userId;
 	}
 
+	/**
+	 * Builds a Backlog client wrapped with a session-scoped entity cache
+	 * (backed by `this.ctx.storage`, i.e. this Durable Object's own storage).
+	 * Every tool/resource handler should go through this instead of
+	 * constructing `Backlog` directly, so reads of the same entity (issue,
+	 * document, users, project users) across calls share one cache and a
+	 * later call asking for different/more fields skips the Backlog API
+	 * round-trip. See `src/entity-cache.ts` for why Durable Object storage is
+	 * used instead of the Cloudflare Cache API (per-user isolation).
+	 */
+	private async getBacklogClient(): Promise<Backlog> {
+		const accessToken = await this.getValidAccessToken();
+		const raw = new Backlog({ accessToken, host: this.env.BACKLOG_HOST });
+		return wrapBacklogWithCache(raw, createDurableObjectEntityCache(this.ctx.storage));
+	}
+
 	private async refreshAccessToken(refreshToken: string): Promise<CachedTokens> {
 		const [tokens, errResponse] = await refreshUpstreamAuthToken({
 			client_id: this.env.BACKLOG_CLIENT_ID,
@@ -101,8 +119,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 		for (const tool of tools) {
 			if (PROJECT_INJECT_TOOLS.has(tool.name)) continue;
 			this.server.tool(tool.name, tool.description, tool.schema, tool.annotations, async (args: unknown) => {
-				const accessToken = await this.getValidAccessToken();
-				const backlog = new Backlog({ accessToken, host: this.env.BACKLOG_HOST });
+				const backlog = await this.getBacklogClient();
 				return executeTool(tool, backlog, args);
 			});
 		}
@@ -132,8 +149,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 						resolvedArgs.projectId = [defaultProjectId];
 					}
 				}
-				const accessToken = await this.getValidAccessToken();
-				const backlog = new Backlog({ accessToken, host: this.env.BACKLOG_HOST });
+				const backlog = await this.getBacklogClient();
 				return executeTool(getIssuesTool, backlog, resolvedArgs);
 			},
 		);
@@ -153,8 +169,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 						resolvedArgs.projectId = [defaultProjectId];
 					}
 				}
-				const accessToken = await this.getValidAccessToken();
-				const backlog = new Backlog({ accessToken, host: this.env.BACKLOG_HOST });
+				const backlog = await this.getBacklogClient();
 				return executeTool(getDocumentsTool, backlog, resolvedArgs);
 			},
 		);
@@ -174,8 +189,7 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 						resolvedArgs.projectIdOrKey = defaultProjectId;
 					}
 				}
-				const accessToken = await this.getValidAccessToken();
-				const backlog = new Backlog({ accessToken, host: this.env.BACKLOG_HOST });
+				const backlog = await this.getBacklogClient();
 				return executeTool(getDocumentTreeTool, backlog, resolvedArgs);
 			},
 		);
@@ -251,11 +265,8 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 			},
 		);
 
-		// Helper that resolves a fresh Backlog client using the current valid token.
-		const getBacklog = async (): Promise<Backlog> => {
-			const accessToken = await this.getValidAccessToken();
-			return new Backlog({ accessToken, host: this.env.BACKLOG_HOST });
-		};
+		// Helper that resolves a cache-wrapped Backlog client using the current valid token.
+		const getBacklog = async (): Promise<Backlog> => this.getBacklogClient();
 
 		// ── MCP Resources ──────────────────────────────────────────────────────────
 		// Static resource: list all projects accessible to the authenticated user.

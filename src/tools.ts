@@ -1,4 +1,5 @@
 import type { Backlog } from "backlog-js";
+import pick from "just-pick";
 import { z } from "zod";
 import {
 	generateDailyReport,
@@ -96,6 +97,41 @@ function jsonResult(data: unknown): ToolResult {
 }
 
 /**
+ * Projects `data` (a single object or an array of objects) down to the given
+ * top-level field names, using `just-pick`. `just-pick` only selects
+ * top-level keys — it does not understand dot paths into nested objects —
+ * but that's exactly where the token weight in Backlog entities lives (e.g.
+ * an issue's `createdUser`, `assignee`, `category`, `customFields`), so
+ * dropping whole top-level keys is already the high-value case.
+ *
+ * `fields` undefined or empty means "no projection" — the data is returned
+ * as-is (used for the `full:true` escape hatch).
+ */
+export function projectFields(data: unknown, fields?: readonly string[]): unknown {
+	if (!fields || fields.length === 0) return data;
+	const keys: string[] = [...fields];
+	const one = (x: unknown) =>
+		x && typeof x === "object" && !Array.isArray(x) ? pick(x as Record<string, unknown>, keys) : x;
+	return Array.isArray(data) ? data.map(one) : one(data);
+}
+
+/**
+ * Serialises `data` the same way `jsonResult` does, but shapes it first:
+ * `full:true` wins and returns everything; otherwise an explicit `fields`
+ * list wins; otherwise the tool's curated `leanFields` default is applied.
+ * This is what makes the default response lean without the calling agent
+ * having to ask for it, while `full`/`fields` still gives full control.
+ */
+function shapeResult(
+	data: unknown,
+	opts: { fields?: string[]; full?: boolean },
+	leanFields: readonly string[],
+): ToolResult {
+	const selected = opts.full ? undefined : opts.fields && opts.fields.length > 0 ? opts.fields : leanFields;
+	return jsonResult(projectFields(data, selected));
+}
+
+/**
  * Build a ToolResult whose content is a summary text block followed by one
  * `resource_link` block per item. Used by list tools to avoid dumping large
  * JSON arrays into the LLM context.
@@ -133,6 +169,61 @@ export async function executeTool(tool: ToolDef, backlog: BacklogClient, args: u
 // like "DEMO-1" or numeric IDs.
 const idOrKey = z.union([z.string(), z.number()]);
 const order = z.enum(["asc", "desc"]);
+
+// Shared `fields`/`full` schema fragments for tools whose response is shaped
+// via `shapeResult`. Priority: full > fields > the tool's lean default.
+const fields = z
+	.array(z.string())
+	.optional()
+	.describe(
+		'Optional list of top-level field names to include instead of the default lean set (e.g. ["id","issueKey","summary","status"]).',
+	);
+const full = z
+	.boolean()
+	.optional()
+	.describe("Set true to return every field instead of the default lean subset.");
+
+/**
+ * Curated "lean" top-level field sets returned by default (i.e. when neither
+ * `fields` nor `full` is given) for the heaviest tools. Chosen to keep what a
+ * calling agent typically needs next (identity, state, body) while dropping
+ * the bulky/repetitive nested objects (full user profiles, category/version
+ * arrays, change logs) that `just-pick`'s top-level-only selection can drop
+ * wholesale. Field names match the `backlog-js` `Entity.*` response shapes.
+ */
+const LEAN = {
+	issue: [
+		"id",
+		"issueKey",
+		"issueType",
+		"summary",
+		"description",
+		"status",
+		"priority",
+		"assignee",
+		"startDate",
+		"dueDate",
+		"estimatedHours",
+		"actualHours",
+		"updated",
+	],
+	// createdUser/updatedUser (full profiles), category/versions/milestone,
+	// customFields, attachments, sharedFiles, stars are dropped by default.
+	user: ["id", "userId", "name", "roleType"],
+	// lang, mailAddress, lastLoginTime are dropped by default.
+	comment: ["id", "content", "createdUser", "created"],
+	// changeLog, stars, notifications, updated are dropped by default.
+	notification: ["id", "alreadyRead", "reason", "resourceAlreadyRead", "sender", "created"],
+	// project/issue/comment/pullRequest (each a full nested entity) are
+	// dropped by default; pass fields:["issue"] (or full:true) to include them.
+	document: ["id", "projectId", "title", "plain", "updated"],
+	// json, statusId, emoji, attachments, tags, createdUser/updatedUser are dropped by default.
+	activity: ["id", "project", "type", "content", "created"],
+	// createdUser is dropped by default: get_user_activities is scoped to a
+	// single resolved userId, so createdUser is identical on every element —
+	// pure redundancy across the array. notifications is also dropped (almost
+	// always empty for a user's own activity).
+} as const;
 // LLMs often pass a single number where Backlog expects a number[] (e.g. statusId).
 // Accept either and always normalise to an array.
 const numberOrArray = z
@@ -173,10 +264,11 @@ export const tools: ToolDef[] = [
 	defineTool({
 		name: "getUsers",
 		description:
-			"List all users in the Backlog space. Use this to resolve a person's name to the numeric userId required by assignee and notification parameters.",
-		schema: {},
+			"List all users in the Backlog space. Use this to resolve a person's name to the numeric userId required by assignee and notification parameters. " +
+			"Returns a lean subset of fields (id, userId, name, roleType) by default; pass fields or full:true for more.",
+		schema: { fields, full },
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-		handler: async (backlog) => jsonResult(await backlog.getUsers()),
+		handler: async (backlog, { fields, full }) => shapeResult(await backlog.getUsers(), { fields, full }, LEAN.user),
 	}),
 
 	// ── Project metadata (ID resolution) ────────────────────────────────────────
@@ -203,12 +295,16 @@ export const tools: ToolDef[] = [
 	defineTool({
 		name: "getProjectUsers",
 		description:
-			"List the members of a project. Use this to resolve a name to the assigneeId needed when creating or filtering issues.",
+			"List the members of a project. Use this to resolve a name to the assigneeId needed when creating or filtering issues. " +
+			"Returns a lean subset of fields (id, userId, name, roleType) by default; pass fields or full:true for more.",
 		schema: {
 			projectIdOrKey: idOrKey.describe('Project ID or key, e.g. "DEMO".'),
+			fields,
+			full,
 		},
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-		handler: async (backlog, { projectIdOrKey }) => jsonResult(await backlog.getProjectUsers(projectIdOrKey)),
+		handler: async (backlog, { projectIdOrKey, fields, full }) =>
+			shapeResult(await backlog.getProjectUsers(projectIdOrKey), { fields, full }, LEAN.user),
 	}),
 	defineTool({
 		name: "getIssueTypes",
@@ -279,12 +375,17 @@ export const tools: ToolDef[] = [
 	}),
 	defineTool({
 		name: "getIssue",
-		description: "Get the full details of a single issue by its key or numeric ID.",
+		description:
+			"Get the details of a single issue by its key or numeric ID. " +
+			"Returns a lean subset of fields (id, issueKey, issueType, summary, description, status, priority, assignee, dates, hours, updated) by default; pass fields or full:true for more (e.g. createdUser, category, customFields, attachments).",
 		schema: {
 			issueIdOrKey: idOrKey.describe('Issue key (e.g. "DEMO-123") or numeric ID.'),
+			fields,
+			full,
 		},
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-		handler: async (backlog, { issueIdOrKey }) => jsonResult(await backlog.getIssue(issueIdOrKey)),
+		handler: async (backlog, { issueIdOrKey, fields, full }) =>
+			shapeResult(await backlog.getIssue(issueIdOrKey), { fields, full }, LEAN.issue),
 	}),
 	defineTool({
 		name: "postIssue",
@@ -336,17 +437,21 @@ export const tools: ToolDef[] = [
 	// ── Comments ──────────────────────────────────────────────────────────────
 	defineTool({
 		name: "getIssueComments",
-		description: "List the comments on an issue, with optional pagination and ordering.",
+		description:
+			"List the comments on an issue, with optional pagination and ordering. " +
+			"Returns a lean subset of fields (id, content, createdUser, created) per comment by default; pass fields or full:true for more (e.g. changeLog, stars).",
 		schema: {
 			issueIdOrKey: idOrKey.describe('Issue key (e.g. "DEMO-123") or numeric ID.'),
 			minId: z.number().optional().describe("Return comments with an ID greater than this."),
 			maxId: z.number().optional().describe("Return comments with an ID less than this."),
 			count: z.number().optional().describe("Number of comments to return (1-100, default 20)."),
 			order: order.optional().describe("Sort order."),
+			fields,
+			full,
 		},
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-		handler: async (backlog, { issueIdOrKey, ...params }) =>
-			jsonResult(await backlog.getIssueComments(issueIdOrKey, params)),
+		handler: async (backlog, { issueIdOrKey, fields, full, ...params }) =>
+			shapeResult(await backlog.getIssueComments(issueIdOrKey, params), { fields, full }, LEAN.comment),
 	}),
 	defineTool({
 		name: "postIssueComments",
@@ -364,15 +469,21 @@ export const tools: ToolDef[] = [
 	// ── Notifications ───────────────────────────────────────────────────────────
 	defineTool({
 		name: "getNotifications",
-		description: "List notifications addressed to the authenticated user (mentions, assignments, comments).",
+		description:
+			"List notifications addressed to the authenticated user (mentions, assignments, comments). " +
+			"Returns a lean subset of fields (id, alreadyRead, reason, resourceAlreadyRead, sender, created) by default; " +
+			"pass fields (e.g. include \"issue\" or \"comment\" to see what triggered it) or full:true for more.",
 		schema: {
 			minId: z.number().optional().describe("Return notifications with an ID greater than this."),
 			maxId: z.number().optional().describe("Return notifications with an ID less than this."),
 			count: z.number().optional().describe("Number to return (1-100)."),
 			order: order.optional().describe("Sort order."),
+			fields,
+			full,
 		},
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-		handler: async (backlog, args) => jsonResult(await backlog.getNotifications(args)),
+		handler: async (backlog, { fields, full, ...args }) =>
+			shapeResult(await backlog.getNotifications(args), { fields, full }, LEAN.notification),
 	}),
 
 	// ── Documents ──────────────────────────────────────────────────────────────
@@ -406,12 +517,16 @@ export const tools: ToolDef[] = [
 	defineTool({
 		name: "getDocument",
 		description:
-			"Get a single Backlog document by its ID (UUIDv7 string). Returns the full document including 'plain' body text.",
+			"Get a single Backlog document by its ID (UUIDv7 string), including its 'plain' body text. " +
+			"Returns a lean subset of fields (id, projectId, title, plain, updated) by default; pass fields or full:true for more.",
 		schema: {
 			documentId: z.string().describe("Document ID in UUIDv7 format (e.g. '01234567-89ab-7def-0123-456789abcdef')."),
+			fields,
+			full,
 		},
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-		handler: async (backlog, { documentId }) => jsonResult(await backlog.getDocument(documentId)),
+		handler: async (backlog, { documentId, fields, full }) =>
+			shapeResult(await backlog.getDocument(documentId), { fields, full }, LEAN.document),
 	}),
 	defineTool({
 		name: "getDocumentTree",
@@ -470,7 +585,9 @@ export const tools: ToolDef[] = [
 	defineTool({
 		name: "get_user_activities",
 		description:
-			"Get a Backlog user's recent activities (work log). Use a userId < 1 for the authenticated user.",
+			"Get a Backlog user's recent activities (work log). Use a userId < 1 for the authenticated user. " +
+			"Returns a lean subset of fields (id, project, type, content, created) per activity by default " +
+			"(createdUser is dropped since every activity here belongs to the same user); pass fields or full:true for more.",
 		schema: {
 			userId: z.number().describe("Backlog user ID. Use a value < 1 for the authenticated user."),
 			activityTypeId: z.array(z.number()).optional().describe("Filter by activity type IDs."),
@@ -478,22 +595,33 @@ export const tools: ToolDef[] = [
 			maxId: z.number().optional().describe("Return activities with an ID less than this."),
 			count: z.number().optional().describe("Number of activities to return (1-100)."),
 			order: order.optional().describe("Sort order."),
+			fields,
+			full,
 		},
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-		handler: async (backlog, args) => jsonResult(await getUserActivities(backlog, args)),
+		handler: async (backlog, { fields, full, ...args }) =>
+			shapeResult(await getUserActivities(backlog, args), { fields, full }, LEAN.activity),
 	}),
 	defineTool({
 		name: "get_issue_with_comments",
 		description:
-			"Get an issue together with its comments in a single call. Provide either issueId or issueKey (e.g. DEMO-123). Convenient to avoid a second round-trip; for issues with very many comments, prefer getIssue + getIssueComments with pagination so the combined payload doesn't overflow the context window.",
+			"Get an issue together with its comments in a single call. Provide either issueId or issueKey (e.g. DEMO-123). Convenient to avoid a second round-trip; for issues with very many comments, prefer getIssue + getIssueComments with pagination so the combined payload doesn't overflow the context window. " +
+			"Returns lean subsets of the issue and comment fields by default; pass full:true for everything.",
 		schema: {
 			issueId: z.string().optional().describe("Issue numeric ID (as a string)."),
 			issueKey: z.string().optional().describe('Issue key, e.g. "DEMO-123".'),
 			count: z.number().optional().describe("Number of comments to retrieve (default 100)."),
 			order: order.optional().describe("Comment sort order (default asc)."),
+			full,
 		},
 		annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: true },
-		handler: async (backlog, args) => jsonResult(await getIssueWithComments(backlog, args)),
+		handler: async (backlog, { full, ...args }) => {
+			const { issue, comments } = await getIssueWithComments(backlog, args);
+			return jsonResult({
+				issue: full ? issue : projectFields(issue, LEAN.issue),
+				comments: full ? comments : projectFields(comments, LEAN.comment),
+			});
+		},
 	}),
 	defineTool({
 		name: "generate_daily_report",

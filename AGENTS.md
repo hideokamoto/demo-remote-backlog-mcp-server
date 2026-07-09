@@ -76,3 +76,59 @@ ungrouped "other tools" bucket and cannot be governed by category.
 2. Add/extend a case in `src/tools.annotations.test.ts` (registry tools are
    covered by a test asserting every entry has annotations + the right hints).
 3. Run `npm run typecheck && npm test` before committing.
+
+## Field projection (`fields` / `full`) and the entity cache
+
+The heaviest read tools (`getIssue`, `getUsers`, `getProjectUsers`,
+`getIssueComments`, `getNotifications`, `getDocument`, `get_user_activities`,
+`get_issue_with_comments`) return a curated **lean** subset of top-level
+fields by default, instead of the full Backlog API response, to keep MCP tool
+responses token-efficient. Callers can override this per-call:
+
+- `fields: string[]` — return only these top-level fields instead of the lean default.
+- `full: true` — return every field (bypasses both the lean default and `fields`).
+
+This is implemented in `src/tools.ts`:
+- `LEAN` holds the curated field set per entity type.
+- `projectFields(data, fields)` applies a top-level `just-pick` projection
+  (arrays are projected element-wise). `just-pick` only selects top-level
+  keys — it does not understand dot paths into nested objects.
+- `shapeResult(data, {fields, full}, leanFields)` resolves priority
+  (`full` > explicit `fields` > `leanFields`) and serialises the result.
+
+Because the cache below always stores the **full** entity, asking for a
+different/larger field set on a later call is a pure re-projection — it does
+not require another Backlog API call.
+
+### Session-scoped entity cache
+
+`src/entity-cache.ts` + `src/caching-backlog-client.ts` wrap the `Backlog`
+client (built in `MyMCP.getBacklogClient()` in `index.ts`) so that reads of
+`getIssue`, `getDocument`, `getUsers`, and `getProjectUsers` are served from a
+cache after the first fetch, and writes (`patchIssue`, `postIssue`,
+`postIssueComments`, `addDocument`, `deleteDocument`) write-through or
+invalidate the relevant entry.
+
+The cache is backed by **Durable Object storage** (`this.ctx.storage`), not
+the Cloudflare Cache API (`caches.default`). The `MyMCP` agent is a
+per-session Durable Object, so DO storage naturally scopes cached data to one
+authenticated user. The Cache API is shared per-colo across every session
+that lands on that colo — using it here would risk serving one authenticated
+user's Backlog data to a different user. Do not switch this to the Cache API
+without keying every entry by userId.
+
+Issue lookups are cached under both the numeric `id` and the `issueKey`
+alias (Backlog issues are addressable by either); writes refresh/invalidate
+both.
+
+### When adding a tool that reads/writes a cached entity
+
+1. If it reads an entity type already cached (issue, document, users,
+   project users), route it through `backlog.<method>` as usual — the
+   `getBacklogClient()`-provided client already caches transparently.
+2. If it writes an entity type already cached, add write-through or
+   invalidation logic to the relevant `case` in `wrapBacklogWithCache`
+   (`src/caching-backlog-client.ts`) so stale data isn't served afterwards.
+3. If a new tool should get a lean default, add its field set to `LEAN` in
+   `src/tools.ts` and add `fields`/`full` to its schema, shaping its handler's
+   result with `shapeResult`.
