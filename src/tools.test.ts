@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { type BacklogClient, type ToolDef, executeTool, tools } from "./tools";
+import { type BacklogClient, type ToolDef, executeTool, projectFields, tools } from "./tools";
 
 /**
  * Build a fake BacklogClient where every method is a vi.fn() returning the
@@ -404,5 +404,268 @@ describe("resource_link mapping", () => {
 		const result = await run("getIssues", backlog, {});
 		expect(result.content).toHaveLength(1);
 		expect(result.content[0]).toEqual({ type: "text", text: "Found 0 issue(s)." });
+	});
+});
+
+describe("field projection (lean defaults)", () => {
+	/** Parse the JSON payload of a tool result's first content block. */
+	function payload(result: Awaited<ReturnType<typeof run>>): any {
+		return JSON.parse((result.content[0] as { text: string }).text);
+	}
+
+	const fullIssue = {
+		id: 101,
+		projectId: 1,
+		issueKey: "DEMO-1",
+		keyId: 1,
+		issueType: { id: 1, name: "Bug" },
+		summary: "Fix login bug",
+		description: "Steps to reproduce...",
+		priority: { id: 3, name: "High" },
+		status: { id: 1, name: "Open" },
+		assignee: { id: 5, name: "Bob" },
+		category: [],
+		versions: [],
+		milestone: [],
+		createdUser: { id: 9, name: "Alice", mailAddress: "alice@example.com" },
+		created: "2024-01-01T00:00:00Z",
+		updatedUser: { id: 9, name: "Alice" },
+		updated: "2024-01-02T00:00:00Z",
+		customFields: [],
+		attachments: [],
+		sharedFiles: [],
+		stars: [],
+	};
+
+	it("getIssue returns only the lean fields by default", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
+		const result = await run("getIssue", backlog, { issueIdOrKey: "DEMO-1" });
+		const parsed = payload(result);
+		expect(parsed).toMatchObject({ id: 101, issueKey: "DEMO-1", summary: "Fix login bug" });
+		expect(parsed).not.toHaveProperty("createdUser");
+		expect(parsed).not.toHaveProperty("updatedUser");
+		expect(parsed).not.toHaveProperty("customFields");
+		expect(parsed).not.toHaveProperty("category");
+	});
+
+	it("getIssue honours an explicit fields list", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
+		const result = await run("getIssue", backlog, { issueIdOrKey: "DEMO-1", fields: ["id", "summary"] });
+		const parsed = payload(result);
+		expect(parsed).toEqual({ id: 101, summary: "Fix login bug" });
+	});
+
+	it("getIssue returns every field verbatim when full is true", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
+		const result = await run("getIssue", backlog, { issueIdOrKey: "DEMO-1", full: true });
+		expect(payload(result)).toEqual(fullIssue);
+	});
+
+	it("getUsers projects each element of the array to the lean user fields", async () => {
+		const backlog = fakeBacklog();
+		const fullUsers = [
+			{ id: 1, userId: "alice", name: "Alice", roleType: 1, mailAddress: "alice@example.com", lang: "ja" },
+			{ id: 2, userId: "bob", name: "Bob", roleType: 2, mailAddress: "bob@example.com", lang: "en" },
+		];
+		(backlog as Record<string, unknown>).getUsers = vi.fn().mockResolvedValue(fullUsers);
+		const result = await run("getUsers", backlog, {});
+		expect(payload(result)).toEqual([
+			{ id: 1, userId: "alice", name: "Alice", roleType: 1 },
+			{ id: 2, userId: "bob", name: "Bob", roleType: 2 },
+		]);
+	});
+
+	it("getUsers returns every field verbatim when full is true", async () => {
+		const backlog = fakeBacklog();
+		const fullUsers = [{ id: 1, userId: "alice", name: "Alice", roleType: 1, mailAddress: "alice@example.com" }];
+		(backlog as Record<string, unknown>).getUsers = vi.fn().mockResolvedValue(fullUsers);
+		const result = await run("getUsers", backlog, { full: true });
+		expect(payload(result)).toEqual(fullUsers);
+	});
+
+	it("getProjectUsers projects to the lean user fields by default", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getProjectUsers = vi
+			.fn()
+			.mockResolvedValue([{ id: 1, userId: "alice", name: "Alice", roleType: 1, lang: "ja" }]);
+		const result = await run("getProjectUsers", backlog, { projectIdOrKey: "DEMO" });
+		expect(payload(result)).toEqual([{ id: 1, userId: "alice", name: "Alice", roleType: 1 }]);
+	});
+
+	it("getIssueComments projects each comment to the lean comment fields", async () => {
+		const backlog = fakeBacklog();
+		const fullComments = [
+			{
+				id: 11,
+				projectId: 1,
+				issueId: 101,
+				content: "Looks good",
+				changeLog: [],
+				createdUser: { id: 9, name: "Alice" },
+				created: "2024-01-01T00:00:00Z",
+				updated: "2024-01-01T00:00:00Z",
+				stars: [],
+				notifications: [],
+			},
+		];
+		(backlog as Record<string, unknown>).getIssueComments = vi.fn().mockResolvedValue(fullComments);
+		const result = await run("getIssueComments", backlog, { issueIdOrKey: "DEMO-1" });
+		expect(payload(result)).toEqual([
+			{ id: 11, content: "Looks good", createdUser: { id: 9, name: "Alice" }, created: "2024-01-01T00:00:00Z" },
+		]);
+	});
+
+	it("getNotifications projects to the lean notification fields by default", async () => {
+		const backlog = fakeBacklog();
+		const fullNotifications = [
+			{
+				id: 1,
+				alreadyRead: false,
+				reason: 2,
+				resourceAlreadyRead: false,
+				project: { id: 1, name: "Demo" },
+				issue: { id: 101, summary: "Bug" },
+				sender: { id: 9, name: "Alice" },
+				created: "2024-01-01T00:00:00Z",
+			},
+		];
+		(backlog as Record<string, unknown>).getNotifications = vi.fn().mockResolvedValue(fullNotifications);
+		const result = await run("getNotifications", backlog, {});
+		expect(payload(result)).toEqual([
+			{
+				id: 1,
+				alreadyRead: false,
+				reason: 2,
+				resourceAlreadyRead: false,
+				sender: { id: 9, name: "Alice" },
+				created: "2024-01-01T00:00:00Z",
+			},
+		]);
+	});
+
+	it("getNotifications includes a requested nested field via an explicit fields list", async () => {
+		const backlog = fakeBacklog();
+		const fullNotifications = [{ id: 1, reason: 2, issue: { id: 101, summary: "Bug" } }];
+		(backlog as Record<string, unknown>).getNotifications = vi.fn().mockResolvedValue(fullNotifications);
+		const result = await run("getNotifications", backlog, { fields: ["id", "issue"] });
+		expect(payload(result)).toEqual([{ id: 1, issue: { id: 101, summary: "Bug" } }]);
+	});
+
+	it("getDocument projects to the lean document fields by default", async () => {
+		const backlog = fakeBacklog();
+		const fullDocument = {
+			id: "01234567-89ab-7def-0123-456789abcdef",
+			projectId: 1,
+			title: "Meeting Notes",
+			plain: "Agenda...",
+			json: "{}",
+			statusId: 1,
+			emoji: null,
+			attachments: [],
+			tags: [],
+			createdUser: { id: 9, name: "Alice" },
+			created: "2024-01-01T00:00:00Z",
+			updatedUser: { id: 9, name: "Alice" },
+			updated: "2024-01-02T00:00:00Z",
+		};
+		(backlog as Record<string, unknown>).getDocument = vi.fn().mockResolvedValue(fullDocument);
+		const result = await run("getDocument", backlog, {
+			documentId: "01234567-89ab-7def-0123-456789abcdef",
+		});
+		expect(payload(result)).toEqual({
+			id: "01234567-89ab-7def-0123-456789abcdef",
+			projectId: 1,
+			title: "Meeting Notes",
+			plain: "Agenda...",
+			updated: "2024-01-02T00:00:00Z",
+		});
+	});
+
+	it("get_user_activities drops the redundant createdUser by default but keeps project", async () => {
+		const backlog = fakeBacklog();
+		const activity = {
+			id: 1,
+			project: { id: 1, name: "Demo" },
+			type: 2,
+			content: { id: 1, summary: "Did something" },
+			notifications: [],
+			createdUser: { id: 9, name: "Alice" },
+			created: "2024-01-01T00:00:00Z",
+		};
+		(backlog as Record<string, unknown>).getUserActivities = vi.fn().mockResolvedValue([activity]);
+		const result = await run("get_user_activities", backlog, { userId: 9 });
+		expect(payload(result)).toEqual([
+			{
+				id: 1,
+				project: { id: 1, name: "Demo" },
+				type: 2,
+				content: { id: 1, summary: "Did something" },
+				created: "2024-01-01T00:00:00Z",
+			},
+		]);
+	});
+
+	it("get_issue_with_comments applies lean projection to both issue and comments by default", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
+		(backlog as Record<string, unknown>).getIssueComments = vi
+			.fn()
+			.mockResolvedValue([{ id: 11, content: "hi", createdUser: { id: 9 }, created: "x", changeLog: [] }]);
+		const result = await run("get_issue_with_comments", backlog, { issueKey: "DEMO-1" });
+		const parsed = payload(result);
+		expect(parsed.issue).not.toHaveProperty("createdUser");
+		expect(parsed.issue).toMatchObject({ id: 101, issueKey: "DEMO-1" });
+		expect(parsed.comments[0]).not.toHaveProperty("changeLog");
+		expect(parsed.comments[0]).toEqual({ id: 11, content: "hi", createdUser: { id: 9 }, created: "x" });
+	});
+
+	it("get_issue_with_comments returns everything verbatim when full is true", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
+		const comments = [{ id: 11, content: "hi", changeLog: [{ field: "status" }] }];
+		(backlog as Record<string, unknown>).getIssueComments = vi.fn().mockResolvedValue(comments);
+		const result = await run("get_issue_with_comments", backlog, { issueKey: "DEMO-1", full: true });
+		expect(payload(result)).toEqual({ issue: fullIssue, comments });
+	});
+
+	it("get_issue_with_comments applies an explicit fields list to both the issue and each comment", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
+		(backlog as Record<string, unknown>).getIssueComments = vi
+			.fn()
+			.mockResolvedValue([{ id: 11, content: "hi", created: "x" }]);
+		const result = await run("get_issue_with_comments", backlog, { issueKey: "DEMO-1", fields: ["id"] });
+		expect(payload(result)).toEqual({ issue: { id: 101 }, comments: [{ id: 11 }] });
+	});
+
+	it("an explicit empty fields list is treated as full data, not the lean default", async () => {
+		const backlog = fakeBacklog();
+		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
+		const result = await run("getIssue", backlog, { issueIdOrKey: "DEMO-1", fields: [] });
+		expect(payload(result)).toEqual(fullIssue);
+	});
+});
+
+describe("projectFields unsafe-field denylist (defense-in-depth)", () => {
+	const obj = { id: 1, name: "Alice" };
+
+	it("drops __proto__/constructor/prototype from a requested fields list", () => {
+		expect(projectFields(obj, ["id", "__proto__", "constructor", "prototype"])).toEqual({ id: 1 });
+	});
+
+	it("returns an empty projected object when every requested field is unsafe", () => {
+		expect(projectFields(obj, ["__proto__", "constructor"])).toEqual({});
+	});
+
+	it("does not pollute Object.prototype even when __proto__ is requested", () => {
+		projectFields(obj, ["__proto__"]);
+		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+	});
+
+	it("applies the denylist per-element for arrays", () => {
+		expect(projectFields([obj, { id: 2, name: "Bob" }], ["id", "__proto__"])).toEqual([{ id: 1 }, { id: 2 }]);
 	});
 });

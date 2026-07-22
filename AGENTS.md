@@ -76,3 +76,142 @@ ungrouped "other tools" bucket and cannot be governed by category.
 2. Add/extend a case in `src/tools.annotations.test.ts` (registry tools are
    covered by a test asserting every entry has annotations + the right hints).
 3. Run `npm run typecheck && npm test` before committing.
+
+## Field projection (`fields` / `full`) and the entity cache
+
+The heaviest read tools (`getIssue`, `getUsers`, `getProjectUsers`,
+`getIssueComments`, `getNotifications`, `getDocument`, `get_user_activities`,
+`get_issue_with_comments`) return a curated **lean** subset of top-level
+fields by default, instead of the full Backlog API response, to keep MCP tool
+responses token-efficient. Callers can override this per-call:
+
+- `fields: string[]` — return only these top-level fields instead of the lean default.
+- `full: true` — return every field (bypasses both the lean default and `fields`).
+
+`get_issue_with_comments` applies `fields`/`full` to both the issue and every
+comment in its response (the same field list against both `LEAN.issue` and
+`LEAN.comment` respectively).
+
+This is implemented in `src/tools.ts`:
+- `LEAN` holds the curated field set per entity type; `leanNote(leanFields)`
+  generates each tool's description text from that same list, so the
+  description can't drift out of sync with the actual fields (as opposed to
+  hand-copying the list into prose).
+- `projectFields(data, fields)` applies a top-level `just-pick` projection
+  (arrays are projected element-wise). `just-pick` only selects top-level
+  keys — it does not understand dot paths into nested objects. An explicit
+  `fields: []` is treated as "no projection" (same as omitting `fields`
+  entirely would be for `projectFields`, though not for `shapeResult` — see
+  `resolveFields`), so it returns the full object rather than the lean default.
+  Any name in `UNSAFE_FIELD_NAMES` (`__proto__`, `constructor`, `prototype`)
+  is filtered out of the requested list before projecting, as defense-in-depth
+  against prototype pollution — not currently exploitable (verified directly
+  that `just-pick`'s behavior here is a no-op against a plain JSON.parse'd
+  Backlog entity), but this removes the safety argument's dependence on that
+  implementation detail continuing to hold.
+- `resolveFields({fields, full}, leanFields)` resolves the priority
+  (`full` > explicit `fields` > `leanFields`); `shapeResult` calls it and
+  serialises the result. Reuse `resolveFields`/`projectFields` directly (as
+  `get_issue_with_comments` does) when a tool needs to shape more than one
+  piece of data into a single response envelope.
+
+Because the cache below always stores the **full** entity, asking for a
+different/larger field set on a later call is a pure re-projection — it does
+not require another Backlog API call. `fields`/`full` only control which
+fields come back, not freshness: a call with `full: true` can still be served
+from a cached entity read less than the cache's TTL ago (see below).
+
+### Session-scoped entity cache
+
+`src/entity-cache.ts` + `src/caching-backlog-client.ts` wrap the `Backlog`
+client (built in `MyMCP.getBacklogClient()` in `index.ts`) so that reads of
+`getIssue`, `getDocument`, `getUsers`, and `getProjectUsers` are served from a
+cache after the first fetch, and writes (`patchIssue`, `postIssue`,
+`postIssueComments`, `addDocument`, `deleteDocument`) write-through or
+invalidate the relevant entry. `getBacklogClient()` is also what the MCP
+*resource* handlers use (`backlog://issues/{issueKey}`,
+`backlog://documents/{documentId}`), so a resource read and the matching tool
+call (e.g. `getIssue`) share the same cache entry — reading one warms the
+other.
+
+**Cache operations are always best-effort.** Every cache read/write in
+`wrapBacklogWithCache` is wrapped (`safely`/`safeGet`) so a Durable Object
+storage error is logged and swallowed rather than propagated: a cache-write
+failure must never turn an already-successful Backlog mutation into a
+reported tool failure (which would risk the calling agent retrying and
+creating a duplicate issue/document), and a cache-read failure must never
+turn a would-have-succeeded live fetch into a hard error.
+
+**Cached reads carry a 60-second TTL** (`DEFAULT_ENTITY_CACHE_TTL_MS`). This
+bounds two distinct kinds of staleness, not just one:
+- *Content* staleness — edits made outside this session (e.g. in the Backlog
+  web UI) may not be reflected for up to the TTL.
+- *Authorization* staleness — a cache hit does not re-check Backlog at all,
+  so if a user's access to a project/issue is revoked, a cached read can keep
+  returning that data for up to the TTL where a live call would have
+  immediately 403'd. Treat `DEFAULT_ENTITY_CACHE_TTL_MS` as this server's
+  explicit, accepted revocation-latency SLA — lower it if that window is too
+  wide for a given deployment. `full: true`/`fields` only control which
+  fields come back, not whether the underlying read is fresh; there is no
+  per-call way to force a live fetch.
+
+**A slow in-flight read cannot resurrect data past a concurrent
+invalidation.** `EntityCache.delete` writes a tombstone (rather than removing
+the storage key outright) recording *when* the invalidation happened;
+`EntityCache.set` accepts an optional `fetchedAt` timestamp (captured before
+the read that produced the value being cached) and skips the write if a
+tombstone newer than `fetchedAt` exists. `wrapBacklogWithCache`'s four cached
+reads all pass `fetchedAt`. Without this, an in-flight `getIssue` that misses
+cache, then loses a race with a concurrent `postIssueComments` invalidating
+that same issue, could otherwise write its (now-stale) result back into the
+cache *after* the invalidation ran.
+
+Issue lookups are cached under both the numeric `id` and the `issueKey`
+alias (Backlog issues are addressable by either); writes refresh/invalidate
+both, and neither alias is written if the corresponding field
+(`issue.id`/`issue.issueKey`) is missing on the entity, to avoid two
+different issues ever colliding on the same `"issue:undefined"` key.
+
+**The cache is backed by Durable Object storage** (`this.ctx.storage`), not
+the Cloudflare Cache API (`caches.default`). The Cache API is shared per-colo
+across every session that lands on that colo, so a synthetic-URL cache key
+would risk serving one authenticated user's Backlog data to a completely
+unrelated request outright — Durable Object storage doesn't have that
+specific failure mode, and every key is additionally namespaced by
+`user:<userId>` (`getBacklogClient()` passes `` `user:${this.requireUserId()}` ``
+as the cache's `scope`, mirroring the existing `userPrefsKey(userId)`
+convention in `src/user-prefs.ts`), so a lookup can never return data cached
+under a different identity.
+
+**Known, NOT fully closed residual risk:** this server's Durable Object
+instances are addressed by an MCP `mcp-session-id` value the client supplies
+on every request after `initialize`. The underlying `agents`/`partyserver`
+framework does not verify that a request's bearer-token identity matches the
+identity that originally established a given session id, and a warm (already
+-started) Durable Object instance does not re-run its identity setup on
+every request. If a session id is ever leaked and reused alongside a
+*different* user's own valid bearer token, this server may keep operating
+under the session's ORIGINAL identity — including its cached OAuth tokens,
+which (unlike the entity cache) are **not** TTL'd. The userId-namespacing
+above prevents this cache from ever mixing data across two identities it is
+aware of, but it cannot detect that `this.props` is itself stale in that
+exact scenario. Closing that fully needs either an upstream fix in
+`agents`/`partyserver`, or an explicit per-request identity re-verification
+step in `MyMCP` — track this as a separate follow-up; do not assume the
+namespacing above already solves it.
+
+### When adding a tool that reads/writes a cached entity
+
+1. If it reads an entity type already cached (issue, document, users,
+   project users), route it through `backlog.<method>` as usual — the
+   `getBacklogClient()`-provided client already caches transparently.
+2. If it writes an entity type already cached, add write-through or
+   invalidation logic to the relevant `case` in `wrapBacklogWithCache`
+   (`src/caching-backlog-client.ts`), wrapped in `safely(...)` so a cache
+   failure there can't mask the write's own success, so stale data isn't
+   served afterwards.
+3. If a new tool should get a lean default, add its field set to `LEAN` in
+   `src/tools.ts` and add `fields`/`full` to its schema, shaping its handler's
+   result with `shapeResult`. List every field the lean default drops in the
+   tool's description (not just the most obvious ones) — a caller with no
+   textual cue that a field exists has no reason to ask for it via `fields`.
