@@ -96,6 +96,15 @@ function jsonResult(data: unknown): ToolResult {
 	return { content: [{ type: "text", text: JSON.stringify(data) }] };
 }
 
+// Field names a `fields` request may never select, as defense-in-depth
+// against prototype pollution. Verified directly that `just-pick`'s `key in
+// obj` + plain assignment is currently a no-op for these against a plain
+// JSON.parse'd Backlog entity (no own `__proto__`/`constructor` key), so this
+// isn't fixing a live exploit — it removes the safety argument's dependence
+// on that implementation detail (of `just-pick`, and of every Backlog
+// response always being a plain-object JSON.parse result) continuing to hold.
+const UNSAFE_FIELD_NAMES = new Set(["__proto__", "constructor", "prototype"]);
+
 /**
  * Projects `data` (a single object or an array of objects) down to the given
  * top-level field names, using `just-pick`. `just-pick` only selects
@@ -105,11 +114,14 @@ function jsonResult(data: unknown): ToolResult {
  * dropping whole top-level keys is already the high-value case.
  *
  * `fields` undefined or empty means "no projection" — the data is returned
- * as-is (used for the `full:true` escape hatch).
+ * as-is (used for the `full:true` escape hatch). Any name in
+ * `UNSAFE_FIELD_NAMES` is dropped from the requested list before projecting
+ * (a request for only unsafe names ends up with an empty projected object,
+ * same as requesting any other field the source object doesn't have).
  */
 export function projectFields(data: unknown, fields?: readonly string[]): unknown {
 	if (!fields || fields.length === 0) return data;
-	const keys: string[] = [...fields];
+	const keys: string[] = fields.filter((f) => !UNSAFE_FIELD_NAMES.has(f));
 	const one = (x: unknown) =>
 		x && typeof x === "object" && !Array.isArray(x) ? pick(x as Record<string, unknown>, keys) : x;
 	return Array.isArray(data) ? data.map(one) : one(data);
@@ -400,7 +412,7 @@ export const tools: ToolDef[] = [
 		description:
 			"Get the details of a single issue by its key or numeric ID. " +
 			leanNote(LEAN.issue) +
-			" Additional fields available via fields/full include createdUser, updatedUser, category, milestone, customFields, and attachments.",
+			" Additional fields available via fields/full include createdUser, updatedUser, category, milestone, customFields, attachments, resolution, and parentIssueId.",
 		schema: {
 			issueIdOrKey: idOrKey.describe('Issue key (e.g. "DEMO-123") or numeric ID.'),
 			fields,
@@ -496,7 +508,7 @@ export const tools: ToolDef[] = [
 		description:
 			"List notifications addressed to the authenticated user (mentions, assignments, comments). " +
 			leanNote(LEAN.notification) +
-			' The default omits what triggered the notification; pass fields:["issue"] or fields:["comment"] to include it.',
+			' The default omits what triggered the notification and its related project; pass fields:["issue"], fields:["comment"], fields:["project"], fields:["pullRequest"], or fields:["pullRequestComment"] to include the relevant one.',
 		schema: {
 			minId: z.number().optional().describe("Return notifications with an ID greater than this."),
 			maxId: z.number().optional().describe("Return notifications with an ID less than this."),
@@ -629,7 +641,7 @@ export const tools: ToolDef[] = [
 		name: "get_issue_with_comments",
 		description:
 			"Get an issue together with its comments in a single call. Provide either issueId or issueKey (e.g. DEMO-123). Convenient to avoid a second round-trip; for issues with very many comments, prefer getIssue + getIssueComments with pagination so the combined payload doesn't overflow the context window. " +
-			"Returns a lean subset of fields for both the issue and each comment by default; pass fields (applied to both the issue and each comment) or full:true for everything.",
+			"Returns a lean subset of fields for both the issue and each comment by default (dropping, among others, the issue's resolution/parentIssueId/customFields and each comment's changeLog/stars); pass fields (applied to both the issue and each comment) or full:true for everything.",
 		schema: {
 			issueId: z.string().optional().describe("Issue numeric ID (as a string)."),
 			issueKey: z.string().optional().describe('Issue key, e.g. "DEMO-123".'),

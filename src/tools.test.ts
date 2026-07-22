@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { type BacklogClient, type ToolDef, executeTool, tools } from "./tools";
+import { type BacklogClient, type ToolDef, executeTool, projectFields, tools } from "./tools";
 
 /**
  * Build a fake BacklogClient where every method is a vi.fn() returning the
@@ -646,5 +646,26 @@ describe("field projection (lean defaults)", () => {
 		(backlog as Record<string, unknown>).getIssue = vi.fn().mockResolvedValue(fullIssue);
 		const result = await run("getIssue", backlog, { issueIdOrKey: "DEMO-1", fields: [] });
 		expect(payload(result)).toEqual(fullIssue);
+	});
+});
+
+describe("projectFields unsafe-field denylist (defense-in-depth)", () => {
+	const obj = { id: 1, name: "Alice" };
+
+	it("drops __proto__/constructor/prototype from a requested fields list", () => {
+		expect(projectFields(obj, ["id", "__proto__", "constructor", "prototype"])).toEqual({ id: 1 });
+	});
+
+	it("returns an empty projected object when every requested field is unsafe", () => {
+		expect(projectFields(obj, ["__proto__", "constructor"])).toEqual({});
+	});
+
+	it("does not pollute Object.prototype even when __proto__ is requested", () => {
+		projectFields(obj, ["__proto__"]);
+		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+	});
+
+	it("applies the denylist per-element for arrays", () => {
+		expect(projectFields([obj, { id: 2, name: "Bob" }], ["id", "__proto__"])).toEqual([{ id: 1 }, { id: 2 }]);
 	});
 });

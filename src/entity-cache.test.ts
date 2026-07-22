@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	createDurableObjectEntityCache,
 	documentKey,
@@ -19,24 +19,26 @@ function fakeStorage(): DurableObjectStorage {
 	} as unknown as DurableObjectStorage;
 }
 
+const SCOPE = "user:1";
+
 describe("createDurableObjectEntityCache", () => {
 	afterEach(() => {
 		vi.useRealTimers();
 	});
 
 	it("returns undefined on a miss", async () => {
-		const cache = createDurableObjectEntityCache(fakeStorage());
+		const cache = createDurableObjectEntityCache(fakeStorage(), SCOPE);
 		expect(await cache.get("issue:DEMO-1")).toBeUndefined();
 	});
 
 	it("returns the stored value on a hit", async () => {
-		const cache = createDurableObjectEntityCache(fakeStorage());
+		const cache = createDurableObjectEntityCache(fakeStorage(), SCOPE);
 		await cache.set(issueKey("DEMO-1"), { id: 1, issueKey: "DEMO-1" });
 		expect(await cache.get(issueKey("DEMO-1"))).toEqual({ id: 1, issueKey: "DEMO-1" });
 	});
 
 	it("returns undefined after delete", async () => {
-		const cache = createDurableObjectEntityCache(fakeStorage());
+		const cache = createDurableObjectEntityCache(fakeStorage(), SCOPE);
 		await cache.set(documentKey("doc-1"), { id: "doc-1" });
 		await cache.delete(documentKey("doc-1"));
 		expect(await cache.get(documentKey("doc-1"))).toBeUndefined();
@@ -45,7 +47,7 @@ describe("createDurableObjectEntityCache", () => {
 	it("expires an entry once the TTL has elapsed", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
-		const cache = createDurableObjectEntityCache(fakeStorage(), 1_000);
+		const cache = createDurableObjectEntityCache(fakeStorage(), SCOPE, 1_000);
 		await cache.set(usersKey(), [{ id: 1 }]);
 		vi.setSystemTime(500);
 		expect(await cache.get(usersKey())).toEqual([{ id: 1 }]);
@@ -57,7 +59,7 @@ describe("createDurableObjectEntityCache", () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(0);
 		const storage = fakeStorage();
-		const cache = createDurableObjectEntityCache(storage, 1_000);
+		const cache = createDurableObjectEntityCache(storage, SCOPE, 1_000);
 		await cache.set(projectUsersKey("DEMO"), [{ id: 1 }]);
 		vi.setSystemTime(2_000);
 		await cache.get(projectUsersKey("DEMO"));
@@ -72,5 +74,54 @@ describe("createDurableObjectEntityCache", () => {
 		);
 		expect(usersKey()).toBe("users");
 		expect(projectUsersKey("DEMO")).toBe("projectUsers:DEMO");
+	});
+
+	describe("scope namespacing", () => {
+		it("never returns a hit for the same entity key cached under a different scope", async () => {
+			const storage = fakeStorage();
+			const cacheA = createDurableObjectEntityCache(storage, "user:1");
+			const cacheB = createDurableObjectEntityCache(storage, "user:2");
+			await cacheA.set(issueKey("DEMO-1"), { id: 1, owner: "A" });
+			expect(await cacheB.get(issueKey("DEMO-1"))).toBeUndefined();
+			expect(await cacheA.get(issueKey("DEMO-1"))).toEqual({ id: 1, owner: "A" });
+		});
+
+		it("a delete in one scope does not affect the same key in another scope", async () => {
+			const storage = fakeStorage();
+			const cacheA = createDurableObjectEntityCache(storage, "user:1");
+			const cacheB = createDurableObjectEntityCache(storage, "user:2");
+			await cacheA.set(usersKey(), [{ id: 1 }]);
+			await cacheB.set(usersKey(), [{ id: 2 }]);
+			await cacheA.delete(usersKey());
+			expect(await cacheA.get(usersKey())).toBeUndefined();
+			expect(await cacheB.get(usersKey())).toEqual([{ id: 2 }]);
+		});
+	});
+
+	describe("fetchedAt race protection (TOCTOU)", () => {
+		it("skips a set() whose fetchedAt predates a concurrent delete()", async () => {
+			const cache = createDurableObjectEntityCache(fakeStorage(), SCOPE);
+			const fetchedAt = Date.now();
+			// A concurrent invalidation (e.g. postIssueComments) happens after the
+			// slow read's fetch started but before it resolves and tries to cache.
+			await cache.delete(issueKey("DEMO-1"));
+			await cache.set(issueKey("DEMO-1"), { id: 1, stale: true }, fetchedAt);
+			expect(await cache.get(issueKey("DEMO-1"))).toBeUndefined();
+		});
+
+		it("accepts a set() whose fetchedAt postdates the last delete()", async () => {
+			const cache = createDurableObjectEntityCache(fakeStorage(), SCOPE);
+			await cache.delete(issueKey("DEMO-1"));
+			const fetchedAt = Date.now() + 1;
+			await cache.set(issueKey("DEMO-1"), { id: 1, fresh: true }, fetchedAt);
+			expect(await cache.get(issueKey("DEMO-1"))).toEqual({ id: 1, fresh: true });
+		});
+
+		it("without a fetchedAt, set() always writes (no race protection requested)", async () => {
+			const cache = createDurableObjectEntityCache(fakeStorage(), SCOPE);
+			await cache.delete(issueKey("DEMO-1"));
+			await cache.set(issueKey("DEMO-1"), { id: 1 });
+			expect(await cache.get(issueKey("DEMO-1"))).toEqual({ id: 1 });
+		});
 	});
 });

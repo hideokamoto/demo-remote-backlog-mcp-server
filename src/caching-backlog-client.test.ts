@@ -202,4 +202,119 @@ describe("wrapBacklogWithCache", () => {
 			expect(getMyself).toHaveBeenCalledTimes(1);
 		});
 	});
+
+	describe("cache errors never mask a successful Backlog call", () => {
+		function throwingCache(): EntityCache {
+			return {
+				get: vi.fn().mockRejectedValue(new Error("storage read failed")),
+				set: vi.fn().mockRejectedValue(new Error("storage write failed")),
+				delete: vi.fn().mockRejectedValue(new Error("storage delete failed")),
+			};
+		}
+
+		it("getIssue still returns live data when the cache read throws", async () => {
+			const getIssue = vi.fn().mockResolvedValue({ id: 101, issueKey: "DEMO-1", summary: "Bug" });
+			const backlog = wrapBacklogWithCache(fakeTarget({ getIssue }) as unknown as Backlog, throwingCache());
+
+			const result = await backlog.getIssue("DEMO-1");
+
+			expect(result).toEqual({ id: 101, issueKey: "DEMO-1", summary: "Bug" });
+		});
+
+		it("getIssue does not reject when the post-fetch cache write throws", async () => {
+			const getIssue = vi.fn().mockResolvedValue({ id: 101, issueKey: "DEMO-1", summary: "Bug" });
+			const backlog = wrapBacklogWithCache(fakeTarget({ getIssue }) as unknown as Backlog, throwingCache());
+
+			await expect(backlog.getIssue("DEMO-1")).resolves.toEqual({ id: 101, issueKey: "DEMO-1", summary: "Bug" });
+		});
+
+		it("postIssue returns the created issue even when the write-through cache.set throws", async () => {
+			const postIssue = vi.fn().mockResolvedValue({ id: 202, issueKey: "DEMO-2", summary: "Created" });
+			const backlog = wrapBacklogWithCache(fakeTarget({ postIssue }) as unknown as Backlog, throwingCache());
+
+			await expect(
+				backlog.postIssue({ projectId: 1, summary: "Created", issueTypeId: 1, priorityId: 1 }),
+			).resolves.toEqual({ id: 202, issueKey: "DEMO-2", summary: "Created" });
+		});
+
+		it("patchIssue returns the updated issue even when the write-through cache.set throws", async () => {
+			const patchIssue = vi.fn().mockResolvedValue({ id: 101, issueKey: "DEMO-1", summary: "New" });
+			const backlog = wrapBacklogWithCache(fakeTarget({ patchIssue }) as unknown as Backlog, throwingCache());
+
+			await expect(backlog.patchIssue("DEMO-1", { summary: "New" })).resolves.toEqual({
+				id: 101,
+				issueKey: "DEMO-1",
+				summary: "New",
+			});
+		});
+
+		it("postIssueComments returns the created comment even when cache invalidation throws", async () => {
+			const postIssueComments = vi.fn().mockResolvedValue({ id: 5, content: "hi" });
+			const backlog = wrapBacklogWithCache(fakeTarget({ postIssueComments }) as unknown as Backlog, throwingCache());
+
+			await expect(backlog.postIssueComments("DEMO-1", { content: "hi" })).resolves.toEqual({
+				id: 5,
+				content: "hi",
+			});
+		});
+
+		it("addDocument/deleteDocument still return their results when cache writes throw", async () => {
+			const addDocument = vi.fn().mockResolvedValue({ id: "doc-9", title: "New" });
+			const deleteDocument = vi.fn().mockResolvedValue({ id: "doc-9", title: "New" });
+			const backlog = wrapBacklogWithCache(
+				fakeTarget({ addDocument, deleteDocument }) as unknown as Backlog,
+				throwingCache(),
+			);
+
+			await expect(backlog.addDocument({ projectId: 1, title: "New" })).resolves.toEqual({
+				id: "doc-9",
+				title: "New",
+			});
+			await expect(backlog.deleteDocument("doc-9")).resolves.toEqual({ id: "doc-9", title: "New" });
+		});
+	});
+
+	describe("missing id/issueKey guard", () => {
+		it("does not throw when a fetched issue is missing its issueKey", async () => {
+			const getIssue = vi.fn().mockResolvedValue({ id: 101, summary: "No key" });
+			const backlog = wrapBacklogWithCache(fakeTarget({ getIssue }) as unknown as Backlog, memoryCache());
+
+			await expect(backlog.getIssue("DEMO-1")).resolves.toEqual({ id: 101, summary: "No key" });
+		});
+
+		it("does not cache a collision-prone entry when both id and issueKey are missing", async () => {
+			const getIssue = vi.fn().mockResolvedValue({ summary: "Degenerate" });
+			const cache = memoryCache();
+			const backlog = wrapBacklogWithCache(fakeTarget({ getIssue }) as unknown as Backlog, cache);
+
+			await backlog.getIssue("DEMO-1");
+			await backlog.getIssue("DEMO-1");
+
+			// Neither call could have hit a shared "issue:undefined" cache entry,
+			// since nothing is cached for an entity missing both aliases.
+			expect(getIssue).toHaveBeenCalledTimes(2);
+		});
+	});
+
+	describe("fetchedAt race-protection wiring", () => {
+		it("passes a fetchedAt timestamp to cache.set on a getIssue miss", async () => {
+			const getIssue = vi.fn().mockResolvedValue({ id: 101, issueKey: "DEMO-1" });
+			const cache = memoryCache();
+			const backlog = wrapBacklogWithCache(fakeTarget({ getIssue }) as unknown as Backlog, cache);
+
+			await backlog.getIssue("DEMO-1");
+
+			expect(cache.set).toHaveBeenCalledWith(expect.any(String), expect.anything(), expect.any(Number));
+		});
+
+		it("passes a fetchedAt timestamp to cache.set on a getDocument miss", async () => {
+			const getDocument = vi.fn().mockResolvedValue({ id: "doc-1", title: "Notes" });
+			const cache = memoryCache();
+			const backlog = wrapBacklogWithCache(fakeTarget({ getDocument }) as unknown as Backlog, cache);
+
+			await backlog.getDocument("doc-1");
+
+			expect(cache.set).toHaveBeenCalledWith(expect.any(String), expect.anything(), expect.any(Number));
+		});
+	});
 });

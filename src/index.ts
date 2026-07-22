@@ -77,18 +77,22 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 
 	/**
 	 * Builds a Backlog client wrapped with a session-scoped entity cache
-	 * (backed by `this.ctx.storage`, i.e. this Durable Object's own storage).
-	 * Every tool/resource handler should go through this instead of
-	 * constructing `Backlog` directly, so reads of the same entity (issue,
-	 * document, users, project users) across calls share one cache and a
-	 * later call asking for different/more fields skips the Backlog API
+	 * (backed by `this.ctx.storage`, i.e. this Durable Object's own storage),
+	 * namespaced by the authenticated userId (mirroring `userPrefsKey(userId)`
+	 * in `src/user-prefs.ts`) so a lookup can never return data cached under a
+	 * different identity. Every tool/resource handler should go through this
+	 * instead of constructing `Backlog` directly, so reads of the same entity
+	 * (issue, document, users, project users) across calls share one cache and
+	 * a later call asking for different/more fields skips the Backlog API
 	 * round-trip. See `src/entity-cache.ts` for why Durable Object storage is
-	 * used instead of the Cloudflare Cache API (per-user isolation).
+	 * used instead of the Cloudflare Cache API, and for the residual
+	 * session-id-related risk this namespacing narrows but does not fully close.
 	 */
 	private async getBacklogClient(): Promise<Backlog> {
 		const accessToken = await this.getValidAccessToken();
 		const raw = new Backlog({ accessToken, host: this.env.BACKLOG_HOST });
-		return wrapBacklogWithCache(raw, createDurableObjectEntityCache(this.ctx.storage));
+		const cache = createDurableObjectEntityCache(this.ctx.storage, `user:${this.requireUserId()}`);
+		return wrapBacklogWithCache(raw, cache);
 	}
 
 	private async refreshAccessToken(refreshToken: string): Promise<CachedTokens> {
