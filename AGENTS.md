@@ -215,3 +215,64 @@ namespacing above already solves it.
    result with `shapeResult`. List every field the lean default drops in the
    tool's description (not just the most obvious ones) — a caller with no
    textual cue that a field exists has no reason to ask for it via `fields`.
+
+## MCP Apps (interactive UI)
+
+Three tools render an interactive UI in hosts that support the [MCP Apps
+extension](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp)
+(`@modelcontextprotocol/ext-apps`) instead of/alongside their plain-text
+result: `get_issue_with_comments`, `generate_daily_report`, `getIssues`. A
+host without MCP Apps support just gets the tool's normal `content` — nothing
+about the tool's own inputs/outputs changes.
+
+- **Where the UI code lives:** `src/apps/<name>/` (`issue-detail/`,
+  `daily-report/`, `issue-list/`), each a small vanilla-TS/DOM app (no
+  framework) built with the `@modelcontextprotocol/ext-apps` `App` client
+  class. Shared helpers (theme sync, HTML escaping, the issue-header
+  renderer, base CSS) live in `src/apps/shared/`.
+- **Build step:** `npm run build:apps` (`scripts/build-apps.mjs`) bundles
+  each app's `index.html` into a single-file HTML bundle under
+  `src/apps/dist/<name>/index.html` via Vite + `vite-plugin-singlefile`.
+  `src/index.ts` imports those built files as raw strings — Wrangler's
+  default esbuild module rules already treat `**/*.html` as a Text import, so
+  no `wrangler.jsonc` change was needed. `src/apps/dist/` is gitignored (via
+  the existing bare `dist` pattern) and rebuilt by the `predev`/`predeploy`
+  npm hooks; run `npm run build:apps` manually before `wrangler dev`/`deploy`
+  if you're invoking Wrangler directly.
+- **Wiring:** in `src/index.ts`, `APP_UI` maps each tool name to its
+  `ui://` resource URI + built HTML. Those three tools are registered with
+  `registerAppTool`/`registerAppResource` (from `@modelcontextprotocol/ext-apps/server`)
+  instead of `this.server.tool`/`.registerResource`, with
+  `_meta: { ui: { resourceUri } }` on the tool linking it to the resource.
+  `getIssues` keeps its existing `defaultProjectId` injection logic — only
+  the registration call changed, not the handler.
+- **Two tsconfigs:** the UI code runs in a browser iframe and needs the DOM
+  lib, which conflicts with the root `tsconfig.json` (Worker-only, no
+  `"dom"` in `lib`). `src/apps/tsconfig.json` covers `src/apps/**` instead
+  (excluded from the root config); `npm run typecheck` runs both. Ambient
+  module declarations for the built `*.html` imports (used by `src/index.ts`)
+  and `*.css` side-effect imports (used by the apps) live in `src/env.d.ts`
+  and `src/apps/global.d.ts` respectively.
+- **Testing UI code:** a `main.ts` entry point runs DOM/`App` bootstrap code
+  at module load time (`document.getElementById`, `new App(...).connect()`),
+  which throws immediately under Vitest's `node` environment. Keep pure
+  logic (markdown-lite rendering, tool-result parsing, HTML string builders)
+  in a sibling module with zero top-level side effects — see
+  `daily-report/markdown.ts`, `issue-list/parse.ts`, `issue-detail/render.ts`
+  — and import it from both `main.ts` and a `*.test.ts` file next to it.
+
+### When adding a UI to another tool
+
+1. Add a new `src/apps/<name>/` directory (`index.html` + `main.ts`,
+   following an existing app's structure) and its name to the `APPS` array
+   in `scripts/build-apps.mjs`.
+2. Add an entry to `APP_UI` in `src/index.ts` (`resourceUri` under
+   `ui://backlog/...`, `title`, `description`, the built-HTML import) and
+   move the tool's registration from the generic `this.server.tool` loop to
+   `registerAppTool`/`registerAppResource` (mirror the `getIssues` or
+   `get_issue_with_comments` block).
+3. Run `npm run build:apps && npm run typecheck && npm test` before
+   committing — the build step is required for `wrangler dev`/`deploy` to
+   find the imported `*.html`, but is *not* required for `tsc`/`vitest`
+   (the ambient `declare module "*.html"` satisfies the type checker, and no
+   test imports `src/index.ts` directly).

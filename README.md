@@ -97,6 +97,16 @@ npx @modelcontextprotocol/inspector@latest
 
 [`backlog-js`](https://github.com/nulab/backlog-js) クライアントと `getValidAccessToken()` が返すアクセストークンを使えば、`src/index.ts` を拡張して Backlog のツールを追加できます。
 
+### MCP Apps（インタラクティブ UI）
+
+`get_issue_with_comments` / `generate_daily_report` / `getIssues` の 3 ツールは、[MCP Apps 拡張](https://modelcontextprotocol.io/seps/1865-mcp-apps-interactive-user-interfaces-for-mcp)（`@modelcontextprotocol/ext-apps`）に対応したクライアント（例: Claude.ai / Claude Desktop の対応バージョン）では、テキスト結果に加えてインタラクティブな UI を表示します。
+
+- issue 詳細 + コメント一覧（その場でコメント返信も可能）
+- 日報のレンダリング表示
+- issue 検索結果の一覧（行クリックで詳細をインライン表示）
+
+対応していないクライアントでは、これまで通り通常のツール結果（テキスト / `resource_link`）が返るだけで、他の挙動は変わりません。UI のソースは `src/apps/`、ビルド手順や実装ガイドは `AGENTS.md` の「MCP Apps（インタラクティブ UI）」セクションを参照してください。UI バンドルは `npm run build:apps` でビルドし（`wrangler dev` / `deploy` 実行時は `predev` / `predeploy` フックで自動実行されます）、`src/apps/dist/` にコミットしない生成物として出力されます。
+
 ### Claude Desktop からリモート MCP サーバーへ接続する
 
 Claude Desktop を開き、Settings -> Developer -> Edit Config に移動します。これで、Claude がアクセスできる MCP サーバーを制御する設定ファイルが開きます。

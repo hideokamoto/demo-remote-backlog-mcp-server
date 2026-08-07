@@ -7,13 +7,17 @@
     "dev": "wrangler dev",
     "start": "wrangler dev",
     "cf-typegen": "wrangler types",
-    "type-check": "tsc --noEmit",
-    "typecheck": "tsc --noEmit",
+    "type-check": "tsc --noEmit && tsc --noEmit -p src/apps/tsconfig.json",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p src/apps/tsconfig.json",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "build:apps": "node scripts/build-apps.mjs",
+    "predev": "node scripts/build-apps.mjs",
+    "predeploy": "node scripts/build-apps.mjs"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "^0.8.0",
+    "@modelcontextprotocol/ext-apps": "^1.7.5",
     "@modelcontextprotocol/sdk": "^1.29.0",
     "agents": "^0.16.0",
     "backlog-js": "^0.16.0",
@@ -24,6 +28,8 @@
   "devDependencies": {
     "@types/node": "^25.9.3",
     "typescript": "6.0.3",
+    "vite": "^8.2.1",
+    "vite-plugin-singlefile": "^2.3.3",
     "vitest": "^4.1.9",
     "wrangler": "^4.100.0"
   },

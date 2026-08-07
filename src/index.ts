@@ -1,8 +1,12 @@
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { McpAgent } from "agents/mcp";
 import { Backlog } from "backlog-js";
 import { z } from "zod";
+import dailyReportAppHtml from "./apps/dist/daily-report/index.html";
+import issueDetailAppHtml from "./apps/dist/issue-detail/index.html";
+import issueListAppHtml from "./apps/dist/issue-list/index.html";
 import { BacklogHandler } from "./backlog-handler";
 import { wrapBacklogWithCache } from "./caching-backlog-client";
 import { createDurableObjectEntityCache } from "./entity-cache";
@@ -15,6 +19,37 @@ import { handleOAuthError } from "./oauth-error-response";
 // Refresh the access token this many milliseconds before it actually expires,
 // to avoid races where a token expires mid-request.
 const TOKEN_EXPIRY_SKEW_MS = 60_000;
+
+/**
+ * The tools that render an interactive UI (an "MCP App") instead of a plain
+ * text/resource_link result, via the MCP Apps extension: the tool's
+ * `_meta.ui.resourceUri` points hosts at a `ui://` resource carrying a
+ * single-file HTML bundle (built from `src/apps/<name>/` by
+ * `scripts/build-apps.mjs`, see `npm run build:apps`). Each UI's source lives
+ * under `src/apps/<name>/`; `getBacklogClient()`/the tool's own handler is
+ * still what talks to Backlog — the UI only ever sees the tool's result plus
+ * whatever it calls back through `callServerTool`.
+ */
+const APP_UI = {
+	get_issue_with_comments: {
+		resourceUri: "ui://backlog/issue-detail.html",
+		title: "Backlog Issue Detail",
+		description: "Interactive view of a Backlog issue with its comments and a reply box.",
+		html: issueDetailAppHtml,
+	},
+	generate_daily_report: {
+		resourceUri: "ui://backlog/daily-report.html",
+		title: "Backlog Daily Report",
+		description: "Rendered view of a Backlog daily activity report.",
+		html: dailyReportAppHtml,
+	},
+	getIssues: {
+		resourceUri: "ui://backlog/issue-list.html",
+		title: "Backlog Issue List",
+		description: "Interactive list of Backlog issue search results; click a row to load its detail inline.",
+		html: issueListAppHtml,
+	},
+} as const satisfies Record<string, { resourceUri: string; title: string; description: string; html: string }>;
 
 // Shape of the token set we keep in Durable Object storage after a refresh.
 type CachedTokens = {
@@ -118,10 +153,13 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 	async init() {
 		// Tools that need defaultProjectId injection are registered separately below.
 		const PROJECT_INJECT_TOOLS = new Set(["getIssues", "getDocuments", "getDocumentTree"]);
+		// Tools that render an MCP App UI (see APP_UI) are registered separately
+		// below via registerAppTool, not the plain this.server.tool used here.
+		const APP_TOOLS = new Set(Object.keys(APP_UI));
 
-		// Register all tools except those that need default project injection.
+		// Register all tools except those that need default project injection or an app UI.
 		for (const tool of tools) {
-			if (PROJECT_INJECT_TOOLS.has(tool.name)) continue;
+			if (PROJECT_INJECT_TOOLS.has(tool.name) || APP_TOOLS.has(tool.name)) continue;
 			this.server.tool(tool.name, tool.description, tool.schema, tool.annotations, async (args: unknown) => {
 				const backlog = await this.getBacklogClient();
 				return executeTool(tool, backlog, args);
@@ -139,12 +177,18 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 		};
 
 		// getIssues: inject defaultProjectId from user preferences when projectId is omitted.
+		// Registered via registerAppTool (not this.server.tool) since it renders
+		// the issue-list MCP App — see APP_UI.
 		const getIssuesTool = tools.find((t) => t.name === "getIssues")!;
-		this.server.tool(
+		registerAppTool(
+			this.server,
 			getIssuesTool.name,
-			getIssuesTool.description,
-			getIssuesTool.schema,
-			getIssuesTool.annotations,
+			{
+				description: getIssuesTool.description,
+				inputSchema: getIssuesTool.schema,
+				annotations: getIssuesTool.annotations,
+				_meta: { ui: { resourceUri: APP_UI.getIssues.resourceUri } },
+			},
 			async (args: Record<string, unknown>) => {
 				const resolvedArgs = { ...args };
 				if (!resolvedArgs.projectId) {
@@ -195,6 +239,48 @@ export class MyMCP extends McpAgent<Env, Record<string, never>, Props> {
 				}
 				const backlog = await this.getBacklogClient();
 				return executeTool(getDocumentTreeTool, backlog, resolvedArgs);
+			},
+		);
+
+		// ── MCP Apps (interactive UI) ────────────────────────────────────────────
+		// Each entry in APP_UI gets its ui:// resource registered here, and its
+		// tool registered via registerAppTool below (getIssues is registered
+		// above, next to its defaultProjectId injection logic).
+		for (const ui of Object.values(APP_UI)) {
+			registerAppResource(this.server, ui.title, ui.resourceUri, { description: ui.description }, async () => ({
+				contents: [{ uri: ui.resourceUri, mimeType: RESOURCE_MIME_TYPE, text: ui.html }],
+			}));
+		}
+
+		const getIssueWithCommentsTool = tools.find((t) => t.name === "get_issue_with_comments")!;
+		registerAppTool(
+			this.server,
+			getIssueWithCommentsTool.name,
+			{
+				description: getIssueWithCommentsTool.description,
+				inputSchema: getIssueWithCommentsTool.schema,
+				annotations: getIssueWithCommentsTool.annotations,
+				_meta: { ui: { resourceUri: APP_UI.get_issue_with_comments.resourceUri } },
+			},
+			async (args: unknown) => {
+				const backlog = await this.getBacklogClient();
+				return executeTool(getIssueWithCommentsTool, backlog, args);
+			},
+		);
+
+		const generateDailyReportTool = tools.find((t) => t.name === "generate_daily_report")!;
+		registerAppTool(
+			this.server,
+			generateDailyReportTool.name,
+			{
+				description: generateDailyReportTool.description,
+				inputSchema: generateDailyReportTool.schema,
+				annotations: generateDailyReportTool.annotations,
+				_meta: { ui: { resourceUri: APP_UI.generate_daily_report.resourceUri } },
+			},
+			async (args: unknown) => {
+				const backlog = await this.getBacklogClient();
+				return executeTool(generateDailyReportTool, backlog, args);
 			},
 		);
 
