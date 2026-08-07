@@ -20,3 +20,12 @@ interface Env extends BacklogSecrets {}
 declare namespace Cloudflare {
 	interface Env extends BacklogSecrets {}
 }
+
+// MCP App UI bundles are built (see scripts/build-apps.mjs) into single-file
+// HTML under src/apps/dist/*, then imported as raw strings. Wrangler's default
+// esbuild module rules already treat `**/*.html` as a Text import at build
+// time; this just tells `tsc` the same thing.
+declare module "*.html" {
+	const html: string;
+	export default html;
+}

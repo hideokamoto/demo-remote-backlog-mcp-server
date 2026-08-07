@@ -41,5 +41,9 @@
 
 		/* Skip type checking all .d.ts files. */
 		"skipLibCheck": true
-	}
+	},
+	/* MCP App UI bundles (src/apps/**) run in a browser iframe and need the DOM
+	 * lib, which conflicts with this Worker-only config (no "dom" in `lib`).
+	 * They're type-checked separately via src/apps/tsconfig.json. */
+	"exclude": ["node_modules", "src/apps"]
 }

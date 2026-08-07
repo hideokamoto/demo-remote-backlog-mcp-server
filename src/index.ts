@@ -1,9 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
+import { registerAppResource, registerAppTool, RESOURCE_MIME_TYPE } from "@modelcontextprotocol/ext-apps/server";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
 import { Backlog } from "backlog-js";
 import { z } from "zod";
+import dailyReportAppHtml from "./apps/dist/daily-report/index.html";
+import issueDetailAppHtml from "./apps/dist/issue-detail/index.html";
+import issueListAppHtml from "./apps/dist/issue-list/index.html";
 import { BacklogHandler } from "./backlog-handler";
 import { wrapBacklogWithCache } from "./caching-backlog-client";
 import type { EntityCache } from "./entity-cache";
@@ -17,6 +21,37 @@ import { ALLOWED_PREF_KEYS, type PrefKey, type Props } from "./utils";
 // The Durable Object class must be exported from the Worker entry module so
 // the runtime can find it (see `durable_objects` in wrangler.jsonc).
 export { UserStateDO };
+
+/**
+ * The tools that render an interactive UI (an "MCP App") instead of a plain
+ * text/resource_link result, via the MCP Apps extension: the tool's
+ * `_meta.ui.resourceUri` points hosts at a `ui://` resource carrying a
+ * single-file HTML bundle (built from `src/apps/<name>/` by
+ * `scripts/build-apps.mjs`, see `npm run build:apps`). Each UI's source lives
+ * under `src/apps/<name>/`; the tool's own handler is still what talks to
+ * Backlog — the UI only ever sees the tool's result plus whatever it calls
+ * back through `callServerTool`.
+ */
+const APP_UI = {
+	get_issue_with_comments: {
+		resourceUri: "ui://backlog/issue-detail.html",
+		title: "Backlog Issue Detail",
+		description: "Interactive view of a Backlog issue with its comments and a reply box.",
+		html: issueDetailAppHtml,
+	},
+	generate_daily_report: {
+		resourceUri: "ui://backlog/daily-report.html",
+		title: "Backlog Daily Report",
+		description: "Rendered view of a Backlog daily activity report.",
+		html: dailyReportAppHtml,
+	},
+	getIssues: {
+		resourceUri: "ui://backlog/issue-list.html",
+		title: "Backlog Issue List",
+		description: "Interactive list of Backlog issue search results; click a row to load its detail inline.",
+		html: issueListAppHtml,
+	},
+} as const satisfies Record<string, { resourceUri: string; title: string; description: string; html: string }>;
 
 /**
  * Returns the verified OAuth props of the current request, or throws when the
@@ -75,6 +110,11 @@ const PROJECT_INJECT_CONFIG: Record<string, { field: string; wrap: (id: number) 
 	getIssues: { field: "projectId", wrap: (id) => [id] },
 };
 
+// Tools that render an MCP App UI (see APP_UI) are registered via
+// registerAppTool instead of the plain server.registerTool used for
+// everything else — pulled out of the generic loops below.
+const APP_TOOL_NAMES = new Set(Object.keys(APP_UI));
+
 /**
  * MCP SDK v2 server factory. `createMcpHandler` calls this once per request,
  * so registration happens on a fresh instance every time — all per-user state
@@ -86,11 +126,22 @@ function createServer(env: Env): McpServer {
 		version: "1.0.0",
 	});
 
+	// `@modelcontextprotocol/ext-apps@1.7.5`'s `registerAppTool`/`registerAppResource`
+	// are typed against the pre-2.0 SDK's `McpServer` (its only peer dependency),
+	// whose tool callback shape is `(args, extra)`. `@modelcontextprotocol/server`
+	// v2's `McpServer.registerTool` calls its handler as `(args, ctx)` whenever an
+	// `inputSchema` is given (see `createToolExecutor` in that package's compiled
+	// `mcp-*.mjs`) — same arity and argument order, just a renamed second
+	// parameter — so this cast is safe at runtime; it only papers over ext-apps not
+	// having shipped a v2-typed build yet. All app tools below declare an
+	// `inputSchema`, so this always holds. Revisit once ext-apps supports v2.
+	const appServer = server as unknown as Parameters<typeof registerAppTool>[0] & Parameters<typeof registerAppResource>[0];
+
 	const getBacklog = (): Promise<Backlog> => getBacklogClient(env);
 
-	// Register all tools except those that need default project injection.
+	// Register all tools except those that need default project injection or an app UI.
 	for (const tool of tools) {
-		if (tool.name in PROJECT_INJECT_CONFIG) continue;
+		if (tool.name in PROJECT_INJECT_CONFIG || APP_TOOL_NAMES.has(tool.name)) continue;
 		server.registerTool(
 			tool.name,
 			{
@@ -120,30 +171,91 @@ function createServer(env: Env): McpServer {
 		if (!tool) {
 			throw new Error(`PROJECT_INJECT_CONFIG references unknown tool "${toolName}"`);
 		}
-		server.registerTool(
-			tool.name,
-			{
-				description: tool.description,
-				inputSchema: z.object(tool.schema),
-				annotations: tool.annotations,
-			},
-			async (args: Record<string, unknown>) => {
-				const resolvedArgs = { ...args };
-				const needsDefault = !resolvedArgs[field];
-				// The KV preference lookup and the DO round trip for a valid Backlog
-				// client are independent — run them concurrently instead of paying
-				// their latencies back-to-back.
-				const [defaultProjectId, backlog] = await Promise.all([
-					needsDefault ? getDefaultProjectId() : Promise.resolve(undefined),
-					getBacklog(),
-				]);
-				if (needsDefault && defaultProjectId) {
-					resolvedArgs[field] = wrap(defaultProjectId);
-				}
-				return executeTool(tool, backlog, resolvedArgs);
-			},
-		);
+		const handler = async (args: Record<string, unknown>) => {
+			const resolvedArgs = { ...args };
+			const needsDefault = !resolvedArgs[field];
+			// The KV preference lookup and the DO round trip for a valid Backlog
+			// client are independent — run them concurrently instead of paying
+			// their latencies back-to-back.
+			const [defaultProjectId, backlog] = await Promise.all([
+				needsDefault ? getDefaultProjectId() : Promise.resolve(undefined),
+				getBacklog(),
+			]);
+			if (needsDefault && defaultProjectId) {
+				resolvedArgs[field] = wrap(defaultProjectId);
+			}
+			return executeTool(tool, backlog, resolvedArgs);
+		};
+
+		// getIssues also renders the issue-list MCP App — see APP_UI — so it's
+		// registered via registerAppTool instead of the plain server.registerTool
+		// used by the other default-project-injected tools.
+		if (APP_TOOL_NAMES.has(tool.name)) {
+			registerAppTool(
+				appServer,
+				tool.name,
+				{
+					description: tool.description,
+					inputSchema: tool.schema,
+					annotations: tool.annotations,
+					_meta: { ui: { resourceUri: APP_UI[tool.name as keyof typeof APP_UI].resourceUri } },
+				},
+				handler,
+			);
+		} else {
+			server.registerTool(
+				tool.name,
+				{
+					description: tool.description,
+					inputSchema: z.object(tool.schema),
+					annotations: tool.annotations,
+				},
+				handler,
+			);
+		}
 	}
+
+	// ── MCP Apps (interactive UI) ────────────────────────────────────────────
+	// Each entry in APP_UI gets its ui:// resource registered here. getIssues'
+	// tool is registered above (next to its defaultProjectId injection logic);
+	// the remaining app tools are registered below.
+	for (const ui of Object.values(APP_UI)) {
+		registerAppResource(appServer, ui.title, ui.resourceUri, { description: ui.description }, async () => ({
+			contents: [{ uri: ui.resourceUri, mimeType: RESOURCE_MIME_TYPE, text: ui.html }],
+		}));
+	}
+
+	const getIssueWithCommentsTool = tools.find((t) => t.name === "get_issue_with_comments")!;
+	registerAppTool(
+		appServer,
+		getIssueWithCommentsTool.name,
+		{
+			description: getIssueWithCommentsTool.description,
+			inputSchema: getIssueWithCommentsTool.schema,
+			annotations: getIssueWithCommentsTool.annotations,
+			_meta: { ui: { resourceUri: APP_UI.get_issue_with_comments.resourceUri } },
+		},
+		async (args: unknown) => {
+			const backlog = await getBacklog();
+			return executeTool(getIssueWithCommentsTool, backlog, args);
+		},
+	);
+
+	const generateDailyReportTool = tools.find((t) => t.name === "generate_daily_report")!;
+	registerAppTool(
+		appServer,
+		generateDailyReportTool.name,
+		{
+			description: generateDailyReportTool.description,
+			inputSchema: generateDailyReportTool.schema,
+			annotations: generateDailyReportTool.annotations,
+			_meta: { ui: { resourceUri: APP_UI.generate_daily_report.resourceUri } },
+		},
+		async (args: unknown) => {
+			const backlog = await getBacklog();
+			return executeTool(generateDailyReportTool, backlog, args);
+		},
+	);
 
 	// Preference tools — registered inline because they need KV access via env.OAUTH_KV.
 	server.registerTool(
