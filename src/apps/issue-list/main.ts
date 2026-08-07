@@ -14,8 +14,8 @@ let detailRequestId = 0;
 
 function renderTable(summary: string): void {
 	root.innerHTML = renderIssueTable(summary, rows);
-	root.querySelectorAll<HTMLTableRowElement>("tr[data-index]").forEach((tr) => {
-		tr.addEventListener("click", () => showIssueDetail(rows[Number(tr.dataset.index)]));
+	root.querySelectorAll<HTMLButtonElement>("button.row-select").forEach((button) => {
+		button.addEventListener("click", () => showIssueDetail(rows[Number(button.dataset.index)]));
 	});
 }
 

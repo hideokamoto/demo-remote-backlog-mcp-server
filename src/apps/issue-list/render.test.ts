@@ -6,8 +6,14 @@ describe("renderIssueTable", () => {
 		const html = renderIssueTable("Found 1 issue(s).", [{ key: "DEMO-1", summary: "<b>Fix</b> it" }]);
 		expect(html).toContain("DEMO-1");
 		expect(html).toContain("&lt;b&gt;Fix&lt;/b&gt; it");
-		expect(html).toContain('data-index="0"');
 		expect(html).toContain('id="issue-detail"');
+	});
+
+	it("makes the row selectable via a native, keyboard-operable button (not a click-only tr)", () => {
+		const html = renderIssueTable("Found 1 issue(s).", [{ key: "DEMO-1", summary: "Fix it" }]);
+		expect(html).toContain('<button type="button" class="row-select" data-index="0"');
+		expect(html).toContain('id="issue-summary-0"');
+		expect(html).toContain('aria-describedby="issue-summary-0"');
 	});
 
 	it("shows an empty state when there are no rows", () => {

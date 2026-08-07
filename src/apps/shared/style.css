@@ -207,12 +207,22 @@ th {
 	letter-spacing: 0.02em;
 }
 
-tr.clickable {
+.row-select {
+	all: unset;
 	cursor: pointer;
+	border-radius: var(--radius-sm);
+	padding: 2px 4px;
+	margin: -2px -4px;
 }
 
-tr.clickable:hover td {
+.row-select:hover,
+.row-select:focus-visible {
 	background: var(--bg-secondary);
+}
+
+.row-select:focus-visible {
+	outline: 2px solid var(--accent-fg);
+	outline-offset: 1px;
 }
 
 .prewrap {
