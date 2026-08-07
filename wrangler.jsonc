@@ -30,13 +30,22 @@
 				"MyMCP"
 			],
 			"tag": "v1"
+		},
+		{
+			"deleted_classes": [
+				"MyMCP"
+			],
+			"new_sqlite_classes": [
+				"UserStateDO"
+			],
+			"tag": "v2"
 		}
 	],
 	"durable_objects": {
 		"bindings": [
 			{
-				"class_name": "MyMCP",
-				"name": "MCP_OBJECT"
+				"class_name": "UserStateDO",
+				"name": "USER_STATE"
 			}
 		]
 	},

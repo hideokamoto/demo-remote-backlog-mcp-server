@@ -19,10 +19,11 @@
     "predeploy": "node scripts/build-apps.mjs"
   },
   "dependencies": {
-    "@cloudflare/workers-oauth-provider": "^0.8.0",
+    "@cloudflare/workers-oauth-provider": "^0.10.1",
     "@modelcontextprotocol/ext-apps": "^1.7.5",
     "@modelcontextprotocol/sdk": "^1.29.0",
-    "agents": "^0.16.0",
+    "@modelcontextprotocol/server": "2.0.0",
+    "agents": "^0.20.1",
     "backlog-js": "^0.16.0",
     "hono": "^4.12.25",
     "just-pick": "^4.2.0",

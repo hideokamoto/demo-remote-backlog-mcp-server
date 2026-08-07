@@ -51,9 +51,9 @@ ungrouped "other tools" bucket and cannot be governed by category.
 
 - Registry tools: defined in `src/tools.ts` via `defineTool({ ..., annotations })`.
   `ToolDef` carries a required `annotations: ToolAnnotations` field.
-- Registration in `src/index.ts` passes them through the 4th argument of the
-  SDK's `this.server.tool(name, description, schema, annotations, cb)` overload —
-  both the generic loop and the inline `getIssues`/`getDocuments`/`getDocumentTree`
+- Registration in `src/index.ts` passes them through the `annotations` field of
+  the SDK v2 `server.registerTool(name, config, cb)` config object — both the
+  generic loop and the inline `getIssues`/`getDocuments`/`getDocumentTree`
   registrations.
 - Inline preference tools (`get_preferences`, `set_preference`, `clear_preference`)
   are registered directly in `index.ts` and set their annotations there.
@@ -121,10 +121,10 @@ not require another Backlog API call. `fields`/`full` only control which
 fields come back, not freshness: a call with `full: true` can still be served
 from a cached entity read less than the cache's TTL ago (see below).
 
-### Session-scoped entity cache
+### Per-user entity cache
 
 `src/entity-cache.ts` + `src/caching-backlog-client.ts` wrap the `Backlog`
-client (built in `MyMCP.getBacklogClient()` in `index.ts`) so that reads of
+client (built in `getBacklogClient()` in `index.ts`) so that reads of
 `getIssue`, `getDocument`, `getUsers`, and `getProjectUsers` are served from a
 cache after the first fetch, and writes (`patchIssue`, `postIssue`,
 `postIssueComments`, `addDocument`, `deleteDocument`) write-through or
@@ -172,33 +172,29 @@ both, and neither alias is written if the corresponding field
 (`issue.id`/`issue.issueKey`) is missing on the entity, to avoid two
 different issues ever colliding on the same `"issue:undefined"` key.
 
-**The cache is backed by Durable Object storage** (`this.ctx.storage`), not
-the Cloudflare Cache API (`caches.default`). The Cache API is shared per-colo
-across every session that lands on that colo, so a synthetic-URL cache key
-would risk serving one authenticated user's Backlog data to a completely
-unrelated request outright — Durable Object storage doesn't have that
-specific failure mode, and every key is additionally namespaced by
-`user:<userId>` (`getBacklogClient()` passes `` `user:${this.requireUserId()}` ``
-as the cache's `scope`, mirroring the existing `userPrefsKey(userId)`
-convention in `src/user-prefs.ts`), so a lookup can never return data cached
-under a different identity.
+**The cache is backed by Durable Object storage** (the per-user `UserStateDO`
+in `src/user-state-do.ts`, reached over RPC), not the Cloudflare Cache API
+(`caches.default`). The Cache API is shared per-colo across every session
+that lands on that colo, so a synthetic-URL cache key would risk serving one
+authenticated user's Backlog data to a completely unrelated request
+outright — Durable Object storage doesn't have that specific failure mode,
+and every key is additionally namespaced by `user:<userId>`
+(`getBacklogClient()` passes `` `user:${props.userId}` `` as the cache's
+`scope`, mirroring the existing `userPrefsKey(userId)` convention in
+`src/user-prefs.ts`), so a lookup can never return data cached under a
+different identity.
 
-**Known, NOT fully closed residual risk:** this server's Durable Object
-instances are addressed by an MCP `mcp-session-id` value the client supplies
-on every request after `initialize`. The underlying `agents`/`partyserver`
-framework does not verify that a request's bearer-token identity matches the
-identity that originally established a given session id, and a warm (already
--started) Durable Object instance does not re-run its identity setup on
-every request. If a session id is ever leaked and reused alongside a
-*different* user's own valid bearer token, this server may keep operating
-under the session's ORIGINAL identity — including its cached OAuth tokens,
-which (unlike the entity cache) are **not** TTL'd. The userId-namespacing
-above prevents this cache from ever mixing data across two identities it is
-aware of, but it cannot detect that `this.props` is itself stale in that
-exact scenario. Closing that fully needs either an upstream fix in
-`agents`/`partyserver`, or an explicit per-request identity re-verification
-step in `MyMCP` — track this as a separate follow-up; do not assume the
-namespacing above already solves it.
+**Identity is re-verified per request.** Under the previous `McpAgent`-based
+server, Durable Object instances were addressed by a client-supplied MCP
+`mcp-session-id`, which carried a residual risk of a warm instance serving a
+stale identity (a leaked/reused session id alongside a different user's valid
+bearer token). The stateless MCP SDK v2 architecture closed that hole:
+identity now comes exclusively from the OAuth props the
+`workers-oauth-provider` decrypts and verifies on every request
+(`getMcpAuthContext()`), and the `UserStateDO` address is derived from that
+verified userId — there is no session-id indirection left to exploit. The
+`user:<userId>` scope namespacing above is retained purely as defense in
+depth.
 
 ### When adding a tool that reads/writes a cached entity
 
