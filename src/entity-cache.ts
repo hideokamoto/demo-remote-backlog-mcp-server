@@ -1,13 +1,14 @@
 /**
- * A cache for whole Backlog entities, scoped to this session's Durable Object
- * storage AND namespaced by the authenticated userId (`scope`).
+ * A cache for whole Backlog entities, stored in a Durable Object's storage
+ * AND namespaced by the authenticated userId (`scope`).
  *
- * The MCP agent (`MyMCP`) is a per-session Durable Object, and every entry is
- * additionally keyed by `scope` (`user:<userId>`, mirroring the existing
- * `userPrefsKey(userId)` convention in `src/user-prefs.ts`) so that a lookup
- * made under one identity can never return data cached under a different
- * one, even if this DO instance's storage ever ends up associated with more
- * than one identity over its lifetime.
+ * The backing Durable Object (`UserStateDO`) is addressed per-user — the
+ * Worker resolves it with `idFromName("user:<userId>")` from the OAuth props
+ * that are re-verified on every request — and every entry is additionally
+ * keyed by `scope` (`user:<userId>`, mirroring the existing
+ * `userPrefsKey(userId)` convention in `src/user-prefs.ts`) as defense in
+ * depth, so that a lookup made under one identity can never return data
+ * cached under a different one even if a stub were ever mis-addressed.
  *
  * This is a deliberate choice over the Cloudflare Cache API (`caches.default`):
  * the Cache API is shared per-colo across every session that lands on that
@@ -15,20 +16,12 @@
  * user's Backlog data to a completely unrelated request outright. Durable
  * Object storage does not have that particular failure mode.
  *
- * Known residual risk this module does NOT fully close: this server's
- * Durable Object instances are addressed by an MCP `mcp-session-id` value the
- * client supplies on every request after `initialize`, and (per the
- * `agents`/`partyserver` framework this server is built on) a warm Durable
- * Object instance does not re-run its identity setup on every request — so a
- * request presenting a leaked/reused session id alongside a *different*
- * user's own valid bearer token can still be served under the session's
- * ORIGINAL identity. The `scope` namespacing here prevents this cache from
- * ever mixing data across two identities it is aware of, but it cannot by
- * itself detect that `this.props` (the identity `MyMCP` believes it's
- * operating as) is stale in that exact scenario — that requires either a fix
- * upstream in the `agents`/`partyserver` framework or an explicit per-request
- * identity re-verification step in `MyMCP`, which is a separate, tracked
- * follow-up rather than something this cache module can solve alone.
+ * Historical note: under the previous `McpAgent`-based server, the Durable
+ * Object was addressed by a client-supplied `mcp-session-id`, which left a
+ * residual risk of a warm instance serving a stale identity. The stateless
+ * MCP SDK v2 architecture closed that hole — identity now comes exclusively
+ * from the verified per-request auth context, and the DO address is derived
+ * from it.
  *
  * The cache always stores the FULL entity, never a projected subset. Field
  * projection happens after the cache read (see `shapeResult` in tools.ts),

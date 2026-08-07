@@ -74,10 +74,10 @@ describe("buildAuthRequiredErrorResponse", () => {
 // left untouched.
 //
 // `./index` (the real request entry point) can't be imported directly in a
-// plain Node test: it transitively pulls in `agents/mcp` -> `agents`, which
-// imports `cloudflare:workers`/`cloudflare:email` and expects a global
-// `WebSocket` — none of which exist outside workerd. Keeping this function
-// free of any MyMCP/agents dependency is what makes it directly testable.
+// plain Node test: it transitively pulls in `agents/mcp/server` -> `agents`
+// and `cloudflare:workers` (via the Durable Object class), which only exist
+// inside workerd. Keeping this function free of any agents/Workers-runtime
+// dependency is what makes it directly testable.
 // ---------------------------------------------------------------------------
 describe("handleOAuthError", () => {
 	let warnSpy: ReturnType<typeof vi.spyOn>;
