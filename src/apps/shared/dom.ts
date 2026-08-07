@@ -10,11 +10,22 @@ export function escapeHtml(value: unknown): string {
 	return String(value ?? "").replace(/[&<>"']/g, (c) => HTML_ESCAPES[c] ?? c);
 }
 
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Formats a date. Backlog's date fields (issue startDate/dueDate, report
+ * date) are date-only strings ("YYYY-MM-DD"), which `new Date()` parses as
+ * UTC midnight — rendering with the local timezone would show the previous
+ * day west of UTC. Force `timeZone: "UTC"` for exactly that shape so the
+ * calendar date shown always matches the input, regardless of the viewer's
+ * timezone.
+ */
 export function formatDate(value: string | null | undefined): string {
 	if (!value) return "-";
 	const d = new Date(value);
 	if (Number.isNaN(d.getTime())) return escapeHtml(value);
-	return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+	const timeZone = DATE_ONLY_RE.test(value) ? "UTC" : undefined;
+	return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric", timeZone });
 }
 
 export function formatDateTime(value: string | null | undefined): string {

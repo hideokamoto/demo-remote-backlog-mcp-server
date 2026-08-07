@@ -1,38 +1,15 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import "../shared/style.css";
 import { extractError, extractJson, renderState } from "../shared/dom";
-import { renderIssueHeader, type LeanIssue } from "../shared/issue-view";
 import { applyInitialHostTheme, watchHostTheme } from "../shared/theme";
-import { renderComment, type Comment } from "./render";
-
-interface IssueWithComments {
-	issue: LeanIssue;
-	comments: Comment[];
-}
+import { renderIssuePage, type IssueWithComments } from "./render";
 
 const root = document.getElementById("root")!;
 let current: IssueWithComments | undefined;
 
 function render(data: IssueWithComments): void {
 	current = data;
-	const comments = data.comments ?? [];
-	root.innerHTML = `
-		<div class="stack">
-			<div class="card">${renderIssueHeader(data.issue)}</div>
-			<div class="stack">
-				<div class="row"><strong>Comments</strong><span class="muted">(${comments.length})</span></div>
-				${comments.length ? comments.map(renderComment).join("") : '<div class="muted">No comments yet.</div>'}
-			</div>
-			<hr class="divider" />
-			<div class="stack">
-				<textarea id="reply-text" rows="3" placeholder="Add a comment…"></textarea>
-				<div class="row">
-					<button class="btn btn-primary" id="reply-submit">Add comment</button>
-					<span class="muted" id="reply-status"></span>
-				</div>
-			</div>
-		</div>
-	`;
+	root.innerHTML = renderIssuePage(data);
 
 	const submitBtn = document.getElementById("reply-submit") as HTMLButtonElement;
 	const textarea = document.getElementById("reply-text") as HTMLTextAreaElement;

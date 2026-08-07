@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { escapeHtml, extractError, extractJson, formatDate, formatDateTime } from "./dom";
 
 describe("escapeHtml", () => {
@@ -26,6 +26,16 @@ describe("formatDate / formatDateTime", () => {
 
 	it("formats a valid ISO date", () => {
 		expect(formatDate("2026-08-07")).toContain("2026");
+	});
+
+	it("renders a date-only value on its own calendar day west of UTC (regression)", () => {
+		vi.stubEnv("TZ", "America/Los_Angeles"); // UTC-7/8 — local midnight would roll back a day.
+		expect(formatDate("2026-08-07")).toContain("Aug 7");
+		expect(formatDate("2026-08-07")).not.toContain("Aug 6");
+	});
+
+	afterEach(() => {
+		vi.unstubAllEnvs();
 	});
 });
 

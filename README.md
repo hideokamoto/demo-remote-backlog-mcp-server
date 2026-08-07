@@ -105,7 +105,7 @@ npx @modelcontextprotocol/inspector@latest
 - 日報のレンダリング表示
 - issue 検索結果の一覧（行クリックで詳細をインライン表示）
 
-対応していないクライアントでは、これまで通り通常のツール結果（テキスト / `resource_link`）が返るだけで、他の挙動は変わりません。UI のソースは `src/apps/`、ビルド手順や実装ガイドは `AGENTS.md` の「MCP Apps（インタラクティブ UI）」セクションを参照してください。UI バンドルは `npm run build:apps` でビルドし（`wrangler dev` / `deploy` 実行時は `predev` / `predeploy` フックで自動実行されます）、`src/apps/dist/` にコミットしない生成物として出力されます。
+対応していないクライアントでは、これまで通り通常のツール結果（テキスト / `resource_link`）が返るだけで、他の挙動は変わりません。UI のソースは `src/apps/`、ビルド手順や実装ガイドは `AGENTS.md` の「MCP Apps（インタラクティブ UI）」セクションを参照してください。UI バンドルは `npm run build:apps` でビルドし、`src/apps/dist/` にコミットしない生成物として出力されます。`npm run dev` / `npm run deploy` は `predev` / `predeploy` フックで自動ビルドします。`wrangler dev` / `wrangler deploy` を直接実行する場合は、先に `npm run build:apps` を実行してください。
 
 ### Claude Desktop からリモート MCP サーバーへ接続する
 

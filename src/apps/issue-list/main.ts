@@ -1,59 +1,42 @@
 import { App } from "@modelcontextprotocol/ext-apps";
 import "../shared/style.css";
-import { escapeHtml, extractError, extractJson, renderState } from "../shared/dom";
-import { renderIssueHeader, type LeanIssue } from "../shared/issue-view";
+import { extractError, extractJson, renderState } from "../shared/dom";
+import type { LeanIssue } from "../shared/issue-view";
 import { applyInitialHostTheme, watchHostTheme } from "../shared/theme";
 import { extractIssueRows, type IssueRow } from "./parse";
+import { LOADING_STATE_HTML, renderErrorState, renderIssueDetailCard, renderIssueTable } from "./render";
 
 const root = document.getElementById("root")!;
 let rows: IssueRow[] = [];
+// Bumped on every row click so a slow response for a since-superseded click
+// can't overwrite a later click's result (see showIssueDetail).
+let detailRequestId = 0;
 
 function renderTable(summary: string): void {
-	root.innerHTML = `
-		<div class="stack">
-			<div class="muted">${escapeHtml(summary)}</div>
-			${
-				rows.length
-					? `<table>
-							<thead><tr><th>Key</th><th>Summary</th></tr></thead>
-							<tbody>
-								${rows
-									.map(
-										(row, i) => `
-									<tr class="clickable" data-index="${i}">
-										<td style="font-family:var(--font-mono)">${escapeHtml(row.key)}</td>
-										<td>${escapeHtml(row.summary)}</td>
-									</tr>`,
-									)
-									.join("")}
-							</tbody>
-						</table>`
-					: '<div class="muted">No issues found.</div>'
-			}
-			<div id="issue-detail"></div>
-		</div>
-	`;
-
+	root.innerHTML = renderIssueTable(summary, rows);
 	root.querySelectorAll<HTMLTableRowElement>("tr[data-index]").forEach((tr) => {
 		tr.addEventListener("click", () => showIssueDetail(rows[Number(tr.dataset.index)]));
 	});
 }
 
 async function showIssueDetail(row: IssueRow): Promise<void> {
+	const requestId = ++detailRequestId;
 	const detail = document.getElementById("issue-detail");
 	if (!detail) return;
-	detail.innerHTML = '<div class="state">Loading issue…</div>';
+	detail.innerHTML = LOADING_STATE_HTML;
 	try {
 		const result = await app.callServerTool({ name: "getIssue", arguments: { issueIdOrKey: row.key } });
+		if (requestId !== detailRequestId) return; // a newer click already took over
 		const error = extractError(result);
 		if (error) {
-			detail.innerHTML = `<div class="state state-error">${escapeHtml(error)}</div>`;
+			detail.innerHTML = renderErrorState(error);
 			return;
 		}
 		const issue = extractJson<LeanIssue>(result);
-		detail.innerHTML = issue ? `<div class="card">${renderIssueHeader(issue)}</div>` : "";
+		detail.innerHTML = issue ? renderIssueDetailCard(issue) : "";
 	} catch (error) {
-		detail.innerHTML = `<div class="state state-error">${escapeHtml(error instanceof Error ? error.message : String(error))}</div>`;
+		if (requestId !== detailRequestId) return;
+		detail.innerHTML = renderErrorState(error instanceof Error ? error.message : String(error));
 	}
 }
 
