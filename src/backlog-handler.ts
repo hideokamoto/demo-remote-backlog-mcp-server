@@ -176,7 +176,7 @@ app.get("/callback", async (c) => {
 		metadata: {
 			label: user.name,
 		},
-		// This will be available on this.props inside MyMCP
+		// This will be available via getMcpAuthContext() inside the MCP server's handlers
 		props: {
 			accessToken: tokens.accessToken,
 			expiresAt: Date.now() + tokens.expiresIn * 1000,

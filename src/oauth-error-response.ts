@@ -3,7 +3,7 @@
 //
 // Why this lives here and not in the tool handlers: `@cloudflare/workers-oauth-provider`
 // validates the bearer token in its own wrapper layer, before a request ever
-// reaches `MyMCP`'s tool handlers (see the library README: "All token
+// reaches the MCP server's tool handlers (see the library README: "All token
 // management is handled automatically... No need to perform any checks of
 // your own"). A 401 from an expired/invalid token never touches our code
 // unless we hook `OAuthProvider`'s `onError` option.
