@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { sanitizeReportHtml } from "./sanitize-html";
 
@@ -7,9 +8,18 @@ describe("sanitizeReportHtml", () => {
 		expect(sanitizeReportHtml(input)).toBe(input);
 	});
 
-	it("drops disallowed tags entirely, including their attributes", () => {
+	it("drops disallowed tags entirely, including their attributes and content", () => {
 		expect(sanitizeReportHtml(`<img src=x onerror="alert(1)">`)).toBe("");
-		expect(sanitizeReportHtml(`<script>alert(1)</script>`)).toBe("alert(1)");
+		expect(sanitizeReportHtml(`<script>alert(1)</script>`)).toBe("");
+	});
+
+	it("drops attribute-boundary edge cases a regex tokenizer could miss (e.g. no space before an attribute)", () => {
+		// <svg/onload=alert(1)> — the HTML parser treats the `/` as marking a
+		// self-closing SVG start tag with an `onload` attribute, not part of
+		// the tag name. A naive regex requiring whitespace before attributes
+		// can fail to recognize this as a tag at all and pass it through raw.
+		expect(sanitizeReportHtml(`<svg/onload=alert(1)>`)).toBe("");
+		expect(sanitizeReportHtml(`<svg/onload=alert(1)><p>text</p>`)).toBe("<p>text</p>");
 	});
 
 	it("strips a class value that isn't in the allowlist", () => {

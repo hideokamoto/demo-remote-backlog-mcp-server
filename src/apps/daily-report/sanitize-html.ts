@@ -6,19 +6,38 @@
 // than trust an opaque "starts with <" string as safe markup, only the exact
 // tag/class vocabulary HtmlTemplate can produce survives — everything else
 // (script/img/svg/event-handler attributes/etc.) is dropped.
-const ALLOWED_TAGS = new Set(["p", "h2", "h3", "h4", "ul", "li", "hr", "div", "em", "br"]);
+//
+// This uses the real HTML parser (`DOMParser`) rather than a hand-rolled
+// regex: HTML's tokenization rules have enough edge cases (e.g. `<svg/onload=
+// alert(1)>` — a tag/attribute boundary with no whitespace before it) that a
+// regex approximation is the wrong tool here; walking a browser-parsed,
+// *detached* document (never inserted into the page, so nothing in it can
+// execute or fetch) is what actually matches how the string will be
+// interpreted once it's real markup.
+const ALLOWED_TAGS = new Set(["P", "H2", "H3", "H4", "UL", "LI", "HR", "DIV", "EM", "BR"]);
 const ALLOWED_CLASSES = new Set(["comment", "meta", "backlog-report"]);
 
-const TAG_RE = /<\/?([a-zA-Z][a-zA-Z0-9]*)((?:\s+[^<>]*)?)\s*\/?>/g;
+function sanitizeElement(el: Element): void {
+	for (const child of Array.from(el.childNodes)) {
+		if (child.nodeType !== Node.ELEMENT_NODE) continue;
+		const childEl = child as Element;
+		if (!ALLOWED_TAGS.has(childEl.tagName)) {
+			el.removeChild(childEl);
+			continue;
+		}
+		const cls = childEl.getAttribute("class");
+		for (const attr of Array.from(childEl.attributes)) {
+			childEl.removeAttribute(attr.name);
+		}
+		if (cls && ALLOWED_CLASSES.has(cls)) {
+			childEl.setAttribute("class", cls);
+		}
+		sanitizeElement(childEl);
+	}
+}
 
 export function sanitizeReportHtml(html: string): string {
-	return html.replace(TAG_RE, (match, tagRaw: string, attrsRaw: string) => {
-		const tag = tagRaw.toLowerCase();
-		if (!ALLOWED_TAGS.has(tag)) return "";
-		if (match.startsWith("</")) return `</${tag}>`;
-
-		const classMatch = /\bclass\s*=\s*"([^"]*)"/.exec(attrsRaw);
-		const cls = classMatch && ALLOWED_CLASSES.has(classMatch[1]) ? ` class="${classMatch[1]}"` : "";
-		return `<${tag}${cls}>`;
-	});
+	const doc = new DOMParser().parseFromString(html, "text/html");
+	sanitizeElement(doc.body);
+	return doc.body.innerHTML;
 }
