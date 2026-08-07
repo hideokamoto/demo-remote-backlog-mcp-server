@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import OAuthProvider from "@cloudflare/workers-oauth-provider";
 import { McpServer, ResourceTemplate } from "@modelcontextprotocol/server";
 import { createMcpHandler, getMcpAuthContext } from "agents/mcp/server";
@@ -75,12 +76,19 @@ function createServer(env: Env): McpServer {
 
 	const getBacklog = (): Promise<Backlog> => getBacklogClient(env);
 
-	// Tools that need defaultProjectId injection are registered separately below.
-	const PROJECT_INJECT_TOOLS = new Set(["getIssues", "getDocuments", "getDocumentTree"]);
+	// Tools that need a defaultProjectId injected from preferences when the
+	// caller omits it, keyed by which argument to fill in and how to shape the
+	// value (`getIssues`/`getDocuments` take an array of project IDs;
+	// `getDocumentTree` takes a single scalar `projectIdOrKey`).
+	const PROJECT_INJECT_CONFIG: Record<string, { field: string; wrap: (id: number) => unknown }> = {
+		getDocumentTree: { field: "projectIdOrKey", wrap: (id) => id },
+		getDocuments: { field: "projectId", wrap: (id) => [id] },
+		getIssues: { field: "projectId", wrap: (id) => [id] },
+	};
 
 	// Register all tools except those that need default project injection.
 	for (const tool of tools) {
-		if (PROJECT_INJECT_TOOLS.has(tool.name)) continue;
+		if (tool.name in PROJECT_INJECT_CONFIG) continue;
 		server.registerTool(
 			tool.name,
 			{
@@ -105,71 +113,32 @@ function createServer(env: Env): McpServer {
 		}
 	};
 
-	// getIssues: inject defaultProjectId from user preferences when projectId is omitted.
-	const getIssuesTool = tools.find((t) => t.name === "getIssues")!;
-	server.registerTool(
-		getIssuesTool.name,
-		{
-			description: getIssuesTool.description,
-			inputSchema: z.object(getIssuesTool.schema),
-			annotations: getIssuesTool.annotations,
-		},
-		async (args: Record<string, unknown>) => {
-			const resolvedArgs = { ...args };
-			if (!resolvedArgs.projectId) {
-				const defaultProjectId = await getDefaultProjectId();
-				if (defaultProjectId) {
-					resolvedArgs.projectId = [defaultProjectId];
+	for (const [toolName, { field, wrap }] of Object.entries(PROJECT_INJECT_CONFIG)) {
+		const tool = tools.find((t) => t.name === toolName)!;
+		server.registerTool(
+			tool.name,
+			{
+				description: tool.description,
+				inputSchema: z.object(tool.schema),
+				annotations: tool.annotations,
+			},
+			async (args: Record<string, unknown>) => {
+				const resolvedArgs = { ...args };
+				const needsDefault = !resolvedArgs[field];
+				// The KV preference lookup and the DO round trip for a valid Backlog
+				// client are independent — run them concurrently instead of paying
+				// their latencies back-to-back.
+				const [defaultProjectId, backlog] = await Promise.all([
+					needsDefault ? getDefaultProjectId() : Promise.resolve(undefined),
+					getBacklog(),
+				]);
+				if (needsDefault && defaultProjectId) {
+					resolvedArgs[field] = wrap(defaultProjectId);
 				}
-			}
-			const backlog = await getBacklog();
-			return executeTool(getIssuesTool, backlog, resolvedArgs);
-		},
-	);
-
-	// getDocuments: inject defaultProjectId when projectId array is omitted.
-	const getDocumentsTool = tools.find((t) => t.name === "getDocuments")!;
-	server.registerTool(
-		getDocumentsTool.name,
-		{
-			description: getDocumentsTool.description,
-			inputSchema: z.object(getDocumentsTool.schema),
-			annotations: getDocumentsTool.annotations,
-		},
-		async (args: Record<string, unknown>) => {
-			const resolvedArgs = { ...args };
-			if (!resolvedArgs.projectId) {
-				const defaultProjectId = await getDefaultProjectId();
-				if (defaultProjectId) {
-					resolvedArgs.projectId = [defaultProjectId];
-				}
-			}
-			const backlog = await getBacklog();
-			return executeTool(getDocumentsTool, backlog, resolvedArgs);
-		},
-	);
-
-	// getDocumentTree: inject defaultProjectId when projectIdOrKey is omitted.
-	const getDocumentTreeTool = tools.find((t) => t.name === "getDocumentTree")!;
-	server.registerTool(
-		getDocumentTreeTool.name,
-		{
-			description: getDocumentTreeTool.description,
-			inputSchema: z.object(getDocumentTreeTool.schema),
-			annotations: getDocumentTreeTool.annotations,
-		},
-		async (args: Record<string, unknown>) => {
-			const resolvedArgs = { ...args };
-			if (!resolvedArgs.projectIdOrKey) {
-				const defaultProjectId = await getDefaultProjectId();
-				if (defaultProjectId) {
-					resolvedArgs.projectIdOrKey = defaultProjectId;
-				}
-			}
-			const backlog = await getBacklog();
-			return executeTool(getDocumentTreeTool, backlog, resolvedArgs);
-		},
-	);
+				return executeTool(tool, backlog, resolvedArgs);
+			},
+		);
+	}
 
 	// Preference tools — registered inline because they need KV access via env.OAUTH_KV.
 	server.registerTool(
@@ -487,23 +456,30 @@ function createServer(env: Env): McpServer {
 // allocates its own event bus, listen router, and in-flight request tracking
 // internally, none of which should be thrown away and rebuilt on every MCP
 // call. The `McpServerFactory` it wraps only receives `{ era, authInfo,
-// requestInfo }` — no `env` — so `env` is threaded through via a module-level
-// binding updated on each request instead. This is safe because a given
-// Worker isolate's bindings/secrets never vary across requests; only the
-// factory (invoked internally, once per request, to register fresh tools)
-// needs a live reference at call time.
-let latestEnv: Env;
-const mcpHandler = createMcpHandler(() => createServer(latestEnv), { route: "/mcp" });
+// requestInfo }` — no `env` — so `env` is threaded through request-scoped
+// `AsyncLocalStorage` instead (the same mechanism `agents/mcp/server` uses
+// internally for `getMcpAuthContext()`), rather than a shared module-level
+// binding: `serve()` awaits request classification before invoking the
+// factory, so concurrent requests on one isolate interleave, and a plain
+// module-level variable would be racy — merely *harmless* today only because
+// a given Worker isolate's bindings happen to be identical across requests,
+// not because it's actually request-scoped.
+const envStorage = new AsyncLocalStorage<Env>();
+const mcpHandler = createMcpHandler(
+	() => createServer(envStorage.getStore() ?? unreachableMissingEnv()),
+	{ route: "/mcp" },
+);
+
+function unreachableMissingEnv(): never {
+	throw new Error("MCP server factory invoked outside of a request's env scope");
+}
 
 export default new OAuthProvider({
 	apiHandler: {
 		// The stateless MCP handler resolves the request's auth context from
 		// `ctx.props` (set by OAuthProvider after verifying the bearer token) and
 		// exposes it to tool/resource callbacks via `getMcpAuthContext()`.
-		fetch: (request: Request, env: Env, ctx: ExecutionContext) => {
-			latestEnv = env;
-			return mcpHandler(request, env, ctx);
-		},
+		fetch: (request: Request, env: Env, ctx: ExecutionContext) => envStorage.run(env, () => mcpHandler(request, env, ctx)),
 	},
 	apiRoute: "/mcp",
 	authorizeEndpoint: "/authorize",

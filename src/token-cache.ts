@@ -23,9 +23,9 @@ export type CachedTokens = {
 
 /**
  * The token set carried inside the MCP access token's props. It is immutable
- * for the life of the issued MCP token, so it only serves as the *seed* for
- * the token cache — once Backlog rotates the refresh token, the rotated set
- * in storage is the source of truth.
+ * for the life of the issued MCP token, so it only serves as a *candidate* for
+ * the token cache, weighed against whatever is already in storage — see
+ * {@link createTokenCache} for why neither one can be preferred unconditionally.
  */
 export type TokenSeed = CachedTokens;
 
@@ -48,6 +48,18 @@ export interface TokenCache {
  *
  * `refresh` performs the actual upstream token exchange; it is injected so
  * this module has no dependency on Backlog, `env`, or the Workers runtime.
+ *
+ * Storage here is keyed per-user, not per-session (see `UserStateDO`), so
+ * `getValidAccessToken` can be called with a *different* `seed` across calls
+ * whenever the same user completes a fresh OAuth login on another
+ * client/device while an older cached token is still on file — unlike the
+ * previous per-session design, where a fresh seed and empty storage always
+ * coincided. Backlog rotates the refresh token on every use and invalidates
+ * the one it replaced, so whichever of `cached`/`seed` was issued more
+ * recently is the one actually still valid at Backlog; `expiresAt` (an
+ * issuance timestamp plus a fixed TTL) is used as that recency signal, so the
+ * two are never blended — an older entry is discarded outright rather than
+ * tried first and corrected on failure.
  */
 export function createTokenCache(
 	storage: DurableObjectStorage,
@@ -58,7 +70,7 @@ export function createTokenCache(
 	return {
 		async getValidAccessToken(seed: TokenSeed): Promise<string> {
 			const cached = await storage.get<CachedTokens>(TOKENS_STORAGE_KEY);
-			const current: CachedTokens = cached ?? seed;
+			const current: CachedTokens = !cached || seed.expiresAt > cached.expiresAt ? seed : cached;
 
 			if (current.expiresAt - TOKEN_EXPIRY_SKEW_MS > Date.now()) {
 				return current.accessToken;

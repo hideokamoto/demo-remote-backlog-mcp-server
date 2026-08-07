@@ -36,9 +36,13 @@ describe("createTokenCache", () => {
 		expect(refresh).not.toHaveBeenCalled();
 	});
 
-	it("prefers a cached token in storage over the seed when both are fresh", async () => {
+	it("prefers a cached token in storage over an older seed (the common case: an ongoing session whose token has since been refreshed)", async () => {
 		const storage = fakeStorage();
-		const cachedTokens: CachedTokens = { ...FRESH, accessToken: "stored-access" };
+		const cachedTokens: CachedTokens = {
+			accessToken: "stored-access",
+			refreshToken: "stored-refresh",
+			expiresAt: Date.now() + 7_200_000, // refreshed more recently than the seed below
+		};
 		await storage.put("backlog:tokens", cachedTokens);
 		const refresh = vi.fn();
 		const cache = createTokenCache(storage, refresh);
@@ -46,6 +50,28 @@ describe("createTokenCache", () => {
 		const token = await cache.getValidAccessToken(FRESH);
 
 		expect(token).toBe("stored-access");
+		expect(refresh).not.toHaveBeenCalled();
+	});
+
+	it("prefers a fresher seed over a stale cached token — a re-login on another client must not be shadowed by an older cached entry", async () => {
+		const storage = fakeStorage();
+		const staleCached: CachedTokens = {
+			accessToken: "stale-stored-access",
+			refreshToken: "stale-stored-refresh",
+			expiresAt: Date.now() - 500_000, // long-expired, e.g. from a session that was never revisited
+		};
+		await storage.put("backlog:tokens", staleCached);
+		const freshLogin: CachedTokens = {
+			accessToken: "new-login-access",
+			refreshToken: "new-login-refresh",
+			expiresAt: Date.now() + 3_600_000,
+		};
+		const refresh = vi.fn();
+		const cache = createTokenCache(storage, refresh);
+
+		const token = await cache.getValidAccessToken(freshLogin);
+
+		expect(token).toBe("new-login-access");
 		expect(refresh).not.toHaveBeenCalled();
 	});
 

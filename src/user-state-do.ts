@@ -25,15 +25,18 @@ export type { TokenSeed } from "./token-cache";
  * that logic covered by tests despite the wrapper not being directly testable.
  */
 export class UserStateDO extends DurableObject<Env> {
-	private readonly tokenCache = createTokenCache(this.ctx.storage, (refreshToken) =>
-		this.refreshAccessToken(refreshToken),
-	);
+	// `#`-prefixed (true JS private, not just TypeScript `private`) so these
+	// aren't reachable through a `DurableObjectStub<UserStateDO>` — Cloudflare
+	// Workers RPC only hides genuinely private class members from callers, not
+	// TypeScript-only `private`; see
+	// https://developers.cloudflare.com/workers/runtime-apis/rpc/visibility/.
+	readonly #tokenCache = createTokenCache(this.ctx.storage, (refreshToken) => this.#refreshAccessToken(refreshToken));
 
 	async getValidAccessToken(seed: TokenSeed): Promise<string> {
-		return this.tokenCache.getValidAccessToken(seed);
+		return this.#tokenCache.getValidAccessToken(seed);
 	}
 
-	private async refreshAccessToken(refreshToken: string): Promise<CachedTokens> {
+	async #refreshAccessToken(refreshToken: string): Promise<CachedTokens> {
 		const [tokens, errResponse] = await refreshUpstreamAuthToken({
 			client_id: this.env.BACKLOG_CLIENT_ID,
 			client_secret: this.env.BACKLOG_CLIENT_SECRET,
@@ -56,19 +59,19 @@ export class UserStateDO extends DurableObject<Env> {
 	// used. `scope` stays part of every key (`user:<userId>`) as defense in
 	// depth, even though this object is already addressed per-user.
 
-	private cacheFor(scope: string): EntityCache {
+	#cacheFor(scope: string): EntityCache {
 		return createDurableObjectEntityCache(this.ctx.storage, scope);
 	}
 
 	async entityGet(scope: string, key: string): Promise<unknown> {
-		return this.cacheFor(scope).get(key);
+		return this.#cacheFor(scope).get(key);
 	}
 
 	async entitySet(scope: string, key: string, data: unknown, fetchedAt?: number): Promise<void> {
-		return this.cacheFor(scope).set(key, data, fetchedAt);
+		return this.#cacheFor(scope).set(key, data, fetchedAt);
 	}
 
 	async entityDelete(scope: string, key: string): Promise<void> {
-		return this.cacheFor(scope).delete(key);
+		return this.#cacheFor(scope).delete(key);
 	}
 }
