@@ -51,14 +51,15 @@ function entityCacheOverRpc(stub: DurableObjectStub<UserStateDO>, scope: string)
  */
 async function getBacklogClient(env: Env): Promise<Backlog> {
 	const props = requireProps();
-	const stub = env.USER_STATE.get(env.USER_STATE.idFromName(`user:${props.userId}`));
+	const scope = `user:${props.userId}`;
+	const stub = env.USER_STATE.get(env.USER_STATE.idFromName(scope));
 	const accessToken = await stub.getValidAccessToken({
 		accessToken: props.accessToken,
 		expiresAt: props.expiresAt,
 		refreshToken: props.refreshToken,
 	});
 	const raw = new Backlog({ accessToken, host: env.BACKLOG_HOST });
-	return wrapBacklogWithCache(raw, entityCacheOverRpc(stub, `user:${props.userId}`));
+	return wrapBacklogWithCache(raw, entityCacheOverRpc(stub, scope));
 }
 
 /**
@@ -482,13 +483,27 @@ function createServer(env: Env): McpServer {
 	return server;
 }
 
+// Built once per Worker isolate rather than per request: `createMcpHandler`
+// allocates its own event bus, listen router, and in-flight request tracking
+// internally, none of which should be thrown away and rebuilt on every MCP
+// call. The `McpServerFactory` it wraps only receives `{ era, authInfo,
+// requestInfo }` — no `env` — so `env` is threaded through via a module-level
+// binding updated on each request instead. This is safe because a given
+// Worker isolate's bindings/secrets never vary across requests; only the
+// factory (invoked internally, once per request, to register fresh tools)
+// needs a live reference at call time.
+let latestEnv: Env;
+const mcpHandler = createMcpHandler(() => createServer(latestEnv), { route: "/mcp" });
+
 export default new OAuthProvider({
 	apiHandler: {
 		// The stateless MCP handler resolves the request's auth context from
 		// `ctx.props` (set by OAuthProvider after verifying the bearer token) and
 		// exposes it to tool/resource callbacks via `getMcpAuthContext()`.
-		fetch: (request: Request, env: Env, ctx: ExecutionContext) =>
-			createMcpHandler(() => createServer(env), { route: "/mcp" })(request, env, ctx),
+		fetch: (request: Request, env: Env, ctx: ExecutionContext) => {
+			latestEnv = env;
+			return mcpHandler(request, env, ctx);
+		},
 	},
 	apiRoute: "/mcp",
 	authorizeEndpoint: "/authorize",
