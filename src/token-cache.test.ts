@@ -131,10 +131,10 @@ describe("createTokenCache", () => {
 		const call2 = cache.getValidAccessToken(EXPIRED);
 
 		// Let both calls run up to (and block on) the in-flight refresh before
-		// resolving it, so the single in-flight promise is actually shared.
-		await Promise.resolve();
-		await Promise.resolve();
-		expect(refresh).toHaveBeenCalledTimes(1);
+		// resolving it, so the single in-flight promise is actually shared. Poll
+		// rather than a fixed number of `Promise.resolve()` ticks, so this stays
+		// correct if `getValidAccessToken`'s await depth ever changes.
+		await vi.waitFor(() => expect(refresh).toHaveBeenCalledTimes(1));
 
 		const refreshed: CachedTokens = {
 			accessToken: "shared-access",

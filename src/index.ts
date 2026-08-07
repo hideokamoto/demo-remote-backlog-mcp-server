@@ -63,6 +63,18 @@ async function getBacklogClient(env: Env): Promise<Backlog> {
 	return wrapBacklogWithCache(raw, entityCacheOverRpc(stub, scope));
 }
 
+// Tools that need a defaultProjectId injected from preferences when the
+// caller omits it, keyed by which argument to fill in and how to shape the
+// value (`getIssues`/`getDocuments` take an array of project IDs;
+// `getDocumentTree` takes a single scalar `projectIdOrKey`). Independent of
+// any request/env, so it's built once at module scope rather than
+// re-allocated (object + 3 closures) on every `createServer` call.
+const PROJECT_INJECT_CONFIG: Record<string, { field: string; wrap: (id: number) => unknown }> = {
+	getDocumentTree: { field: "projectIdOrKey", wrap: (id) => id },
+	getDocuments: { field: "projectId", wrap: (id) => [id] },
+	getIssues: { field: "projectId", wrap: (id) => [id] },
+};
+
 /**
  * MCP SDK v2 server factory. `createMcpHandler` calls this once per request,
  * so registration happens on a fresh instance every time — all per-user state
@@ -75,16 +87,6 @@ function createServer(env: Env): McpServer {
 	});
 
 	const getBacklog = (): Promise<Backlog> => getBacklogClient(env);
-
-	// Tools that need a defaultProjectId injected from preferences when the
-	// caller omits it, keyed by which argument to fill in and how to shape the
-	// value (`getIssues`/`getDocuments` take an array of project IDs;
-	// `getDocumentTree` takes a single scalar `projectIdOrKey`).
-	const PROJECT_INJECT_CONFIG: Record<string, { field: string; wrap: (id: number) => unknown }> = {
-		getDocumentTree: { field: "projectIdOrKey", wrap: (id) => id },
-		getDocuments: { field: "projectId", wrap: (id) => [id] },
-		getIssues: { field: "projectId", wrap: (id) => [id] },
-	};
 
 	// Register all tools except those that need default project injection.
 	for (const tool of tools) {
@@ -114,7 +116,10 @@ function createServer(env: Env): McpServer {
 	};
 
 	for (const [toolName, { field, wrap }] of Object.entries(PROJECT_INJECT_CONFIG)) {
-		const tool = tools.find((t) => t.name === toolName)!;
+		const tool = tools.find((t) => t.name === toolName);
+		if (!tool) {
+			throw new Error(`PROJECT_INJECT_CONFIG references unknown tool "${toolName}"`);
+		}
 		server.registerTool(
 			tool.name,
 			{
