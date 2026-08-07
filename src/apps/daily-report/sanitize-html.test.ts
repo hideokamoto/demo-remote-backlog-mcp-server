@@ -11,6 +11,7 @@ describe("sanitizeReportHtml", () => {
 	it("drops disallowed tags entirely, including their attributes and content", () => {
 		expect(sanitizeReportHtml(`<img src=x onerror="alert(1)">`)).toBe("");
 		expect(sanitizeReportHtml(`<script>alert(1)</script>`)).toBe("");
+		expect(sanitizeReportHtml(`<iframe src="https://evil.example/track"></iframe>`)).toBe("");
 	});
 
 	it("drops attribute-boundary edge cases a regex tokenizer could miss (e.g. no space before an attribute)", () => {

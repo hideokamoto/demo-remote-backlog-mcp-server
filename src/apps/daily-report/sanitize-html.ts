@@ -7,22 +7,25 @@
 // tag/class vocabulary HtmlTemplate can produce survives — everything else
 // (script/img/svg/event-handler attributes/etc.) is dropped.
 //
-// This uses the real HTML parser (`DOMParser`) rather than a hand-rolled
-// regex: HTML's tokenization rules have enough edge cases (e.g. `<svg/onload=
-// alert(1)>` — a tag/attribute boundary with no whitespace before it) that a
-// regex approximation is the wrong tool here; walking a browser-parsed,
-// *detached* document (never inserted into the page, so nothing in it can
-// execute or fetch) is what actually matches how the string will be
-// interpreted once it's real markup.
+// This uses the real HTML parser rather than a hand-rolled regex: HTML's
+// tokenization rules have enough edge cases (e.g. `<svg/onload=alert(1)>` — a
+// tag/attribute boundary with no whitespace before it) that a regex
+// approximation is the wrong tool here. It parses via a detached
+// `<template>` element's `.content` (a `DocumentFragment`) rather than
+// `DOMParser().parseFromString()`: per the HTML spec, `<template>` content is
+// never part of a document's active browsing context, so — unlike a
+// DOMParser-produced `Document`, which is inert for scripts but can still
+// issue `<img>`/`<iframe>` resource fetches while parsing — nothing in it
+// fetches, before disallowed elements are even removed.
 const ALLOWED_TAGS = new Set(["P", "H2", "H3", "H4", "UL", "LI", "HR", "DIV", "EM", "BR"]);
 const ALLOWED_CLASSES = new Set(["comment", "meta", "backlog-report"]);
 
-function sanitizeElement(el: Element): void {
-	for (const child of Array.from(el.childNodes)) {
+function sanitizeElement(parent: Node): void {
+	for (const child of Array.from(parent.childNodes)) {
 		if (child.nodeType !== Node.ELEMENT_NODE) continue;
 		const childEl = child as Element;
 		if (!ALLOWED_TAGS.has(childEl.tagName)) {
-			el.removeChild(childEl);
+			parent.removeChild(childEl);
 			continue;
 		}
 		const cls = childEl.getAttribute("class");
@@ -37,7 +40,8 @@ function sanitizeElement(el: Element): void {
 }
 
 export function sanitizeReportHtml(html: string): string {
-	const doc = new DOMParser().parseFromString(html, "text/html");
-	sanitizeElement(doc.body);
-	return doc.body.innerHTML;
+	const template = document.createElement("template");
+	template.innerHTML = html;
+	sanitizeElement(template.content);
+	return template.innerHTML;
 }
