@@ -1,0 +1,11 @@
+overrides:
+  esbuild: 0.28.1
+
+# Packages set to false were already skipped before pnpm 12 required an explicit choice.
+allowBuilds:
+  '@mongodb-js/zstd': false
+  core-js-pure: false
+  esbuild: true
+  node-liblzma: false
+  sharp: false
+  workerd: true
